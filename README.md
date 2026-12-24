@@ -254,7 +254,7 @@ Quoting is what keeps a literal a string: `"1.0"` is a version, `1.0` is the num
 
 ### Quoting
 
-* `"double quotes"` hold spaces and take two escapes, `\"` and `\\`. Any other backslash is itself, so `"C:\temp"` is what it looks like - and so are two Windows cases the escapes would otherwise spoil: a string that **starts** with `\\` keeps both (`"\\server\share"`), and a `\"` with no other quote after it on the line is a folder's trailing backslash and the closing quote (`cd "C:\Program Files\"`).
+* `"double quotes"` hold spaces and take two escapes, `\"` and `\\`. Any other backslash is itself, so `"C:\temp"` is what it looks like - and so are two Windows cases the escapes would otherwise spoil: a string that **starts** with `\\` keeps both (`"\\server\share"`), and a `\"` with no other quote after it on the line is a folder's trailing backslash and the closing quote (`cd "C:\Program Files\"`). There is no `\n` or `\t`: in a Windows path - `"C:\new\tools"` - they would be a line break and a tab, so a newline is `$EasyNewline` (`(|| "a" $EasyNewline "b")`), a tab `$EasyTab`, and `echo -e "a\nb"` reads both.
 * `'single quotes'` take everything literally up to the next `'`, with no escapes at all - the easy way to pass a regular expression or a JSON body. A single quote opens a string only where a word, or an option's value after `=`, starts, so the apostrophe in `don't` or `O'Brien` is a letter.
 * Quoted and unquoted parts that touch make **one** word, as in every shell: `--format="%h %s"` and `--name='a b'` are one argument each. Any quoted part makes the word a string: never a wildcard, never a variable.
 * `=` and `!` inside a word are part of it - `--format=%H`, `-p:Configuration=Release`, `KEY=VALUE`, `hi!` - and are operators only at the start of a word or straight after a variable name (`$X=5` assigns).
@@ -518,6 +518,7 @@ A shell is mostly its utilities, and on Windows there are none: `echo`, `ls`, `c
 |---|---|---|
 | `echo [text...]` | `-n` no newline, `-e` read `\n` `\t` `\\` | The words, one space apart |
 | `pwd` | | The working directory |
+| `dir [path...]` | cmd's `/s` (recursive), `/a` (hidden too), `/o:d` (by time), `/b` (accepted); or ls's options | `ls` under the name Windows people type |
 | `ls [path...]` | `-a` hidden too, `-l` type/size/time, `-h` sizes as 1.2K, `-t` newest first, `-R` recursive, `-d` the folder itself, `-F` mark folders | One name per line, in name order |
 | `cat [file...]` | `-n` number lines | No file, or `-`, reads the input |
 | `head` / `tail [file...]` | `-n COUNT`, `-COUNT`, `-c BYTES`; `tail -n +FROM` | Ten lines by default; `tail -f` is refused, since a command that never ends would hold the shell |
@@ -763,7 +764,7 @@ Each of these builds the Full `easy`; see [Two builds](#two-builds-full-and-nati
 | A type outside that | Works | Does not exist: the name goes to the program path, so it is "command not found" |
 | `LOADASSEMBLY` | Loads | Refused: the surface was fixed when the program was built |
 | Size on win-x64 | 77.6 MB in 192 files | 5.2 MB, one file |
-| Who ships it | The EasyShell distribution, for build automation where reaching any type is the point | Divooka Compute and The Elder Machine, where a fixed surface is the point |
+| Who ships it | The EasyShell distribution, for build automation where reaching any type is the point, and Divooka Compute: Parcel NExT's `BuildDivooka.ps1` publishes this build (it passes no `EasyShellBuild`), and Divooka Assistant relies on its `LOADASSEMBLY` | The Elder Machine, where a fixed surface is the point. Divooka Compute decided on it in round 5, but its build does not publish it today |
 | Package | `Utility_EasyShell_<rid>_v<version>_B<date>.zip` | `Utility_EasyShellNative_<rid>_v<version>_B<date>.zip` |
 | Published to | `<build-root>/Publish/Utilities/EasyShell/Current` | `<build-root>/Publish/Utilities/EasyShellNative/Current` |
 
@@ -921,7 +922,7 @@ Then creates a package in:
     end-of-input rather than picking the first option - a publish script that guesses which store
     it is building for is worse than one that stops
   * **Wildcards**: `*`, `?` and `[...]` in an unquoted program argument expand to the matching paths, sorted, through the host's filesystem - so `cat pets/*` works at `easy`'s prompt and inside a virtual machine alike, where it used to hand `cat` the literal `pets/*`. Only program arguments expand: `(* 2 3)`, `removeall $dir *.xml` and every other language command see their words exactly as before. Hidden names need a pattern starting with `.`, and a pattern that matches nothing is passed on as typed, as in POSIX
-  * **Two builds, Full and Native.** The Full build is the distribution as it was; the Native build is the NativeAOT `easy` that Divooka Compute and The Elder Machine ship, chosen with `-Build Native` / `--build Native` / `-p:EasyShellBuild=Native`, packaged as `Utility_EasyShellNative_...`, published with trim and AOT warnings as errors, and checked against the Full build by `BuildScripts/VerifyNative.ps1`. `easy --build` says which one is running. See [Two builds](#two-builds-full-and-native)
+  * **Two builds, Full and Native.** The Full build is the distribution as it was; the Native build is the NativeAOT `easy` meant for The Elder Machine (and decided on for Divooka Compute, whose build still publishes Full - see [Two builds](#two-builds-full-and-native)), chosen with `-Build Native` / `--build Native` / `-p:EasyShellBuild=Native`, packaged as `Utility_EasyShellNative_...`, published with trim and AOT warnings as errors, and checked against the Full build by `BuildScripts/VerifyNative.ps1`. `easy --build` says which one is running. See [Two builds](#two-builds-full-and-native)
   * **`joinpath` and `getdate` belong to the host.** They were aliases onto `CommonUtilities.JoinPath` and `System.DateTime.Now`, so inside a virtual machine `joinpath` joined with the real machine's separator (a backslash on Windows) and `getdate` read the real machine's clock. They are host-routed built-ins now: `joinpath` joins through `IShellFileSystem.Join` (`Path.Join` on the default host, so nothing changes there) and `getdate` reads `ShellHost.Clock` (`TimeProvider.System` by default). The Computation library lost `CommonUtilities` and `DateTime.Now`/`UtcNow`/`Today` accordingly, so it holds nothing of the machine it runs on; HostMachine binds all of `DateTime`, so Standard is unchanged
   * An alias whose target the host's library does not bind is not a command: on a Computation host `zip` is whatever program answers to it, or "command not found"
   * The prompt is `easy>`, and the help text says `easy <script.easy>`: the program, the language and the extension are all `easy`
@@ -943,7 +944,10 @@ Then creates a package in:
   * **A name that is not a command says so** - `'echo' is not a command` - instead of the operating system's "cannot find the file specified" about a working directory; a failed built-in reports its line instead of a stack trace
   * **UTF-8 on Windows**: `easy` switches its console to UTF-8 while it runs and restores it after, and decodes each line a program prints as UTF-8 when it is UTF-8 and in the legacy code page otherwise. `print "héllo"` printed `h?llo`, and `git log` with an accented author was mangled
   * A `.cmd` or `.bat` gets arguments containing `=`, `,` or `;` quoted, so a batch file's `%1` is the whole argument
-  * `ls -t`, `cd` with no argument (home), and Tab completion of the utilities
+  * `ls -t`, `dir` (ls with cmd's /s, /a, /b and /o:d), `cd` with no argument (home), and Tab completion of the utilities
+  * `$EasyNewline` and `$EasyTab`, since a double-quoted string takes no `\n` (it would break `"C:\new"`)
+  * An array or list handle prints its elements one per line, where it printed `System.String[]`; `LOADASSEMBLY` as a statement prints nothing (its value is still the name), and a dotted name that resolves to nothing says it did not resolve as a .NET member rather than "cannot find the file"
+  * A program started from a process that has a console shares that console, so it writes in the UTF-8 code page `easy` set: `cmd /c echo 中` printed `?`, because every captured child got a new console of its own on the OEM code page
   * `Scenarios/` in the tests, and `CliScenarios`, which run the real `easy`: see [Testing](#testing)
 
 ## License

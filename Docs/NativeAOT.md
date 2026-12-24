@@ -131,7 +131,7 @@ If a common core ever earns its keep - say a third generator appears that also w
 `easy` is built two ways from one source, chosen with `EasyShellBuild`:
 
 - **Full** (the default): self-contained on the JIT, calling .NET by reflection, so a script can reach any type .NET has and `LOADASSEMBLY` anything else. 77.6 MB in 192 files on win-x64. This is the EasyShell distribution as it always was, and it is right for build automation, where reaching any type is the point.
-- **Native**: NativeAOT, calling .NET through the Standard library. One 5.2 MB file. A type outside Standard does not exist - the name is "command not found" - and `LOADASSEMBLY` is refused. This is what Divooka Compute and The Elder Machine ship, where a fixed surface is the point.
+- **Native**: NativeAOT, calling .NET through the Standard library. One 5.2 MB file. A type outside Standard does not exist - the name is "command not found" - and `LOADASSEMBLY` is refused. This is what The Elder Machine ships, where a fixed surface is the point. Divooka Compute decided on it too (round 5), but Parcel NExT's `BuildDivooka.ps1` still publishes the Full build - it passes no `EasyShellBuild` - and Divooka Assistant now relies on Full's `LOADASSEMBLY` to reach Divooka's own assemblies, so moving Compute to Native would take that away.
 
 Inside a virtual machine neither build's own library is used: the host picks one. PocketOS picks Computation, so a Robo-DOS script sees the same surface whether the game runs on the JIT or as NativeAOT, and an allowlist on top would have nothing left to filter.
 
@@ -157,7 +157,7 @@ So the language and the curated library already run as WebAssembly; what is miss
 | 0, this branch | The library seam, the shared binder, the generator, Computation/HostMachine/Standard, the feature switch, an AOT-clean `easy`, parity tests | done |
 | 1, harden | `BuildScripts/VerifyNative.ps1`, which publishes with warnings as errors and runs `Examples/` natively against the Full build: done in Round 5. Still open: the parity matrix extended to instance members and to HostMachine in a temporary directory; operators; the skip list surfaced as a build diagnostic | 1 day left |
 | 2, PocketOS | `PocketShellHost` on `ShellLibraries.Computation` with the machine's clock, `joinpath` and `getdate` host-routed, the predicate dropped, the end-to-end test's expectation updated: done in Round 5 | done |
-| 3, distribution | Decided in Round 5: two builds, Full and Native, both first-class in the build scripts, and Divooka Compute and The Elder Machine ship Native. Still open: `BuildDivooka.ps1` publishing `easy` with `-p:EasyShellBuild=Native`, whose build machine then needs the C++ linker, and the game's own NativeAOT publish | 1 day |
+| 3, distribution | Decided in Round 5: two builds, Full and Native, both first-class in the build scripts; The Elder Machine ships Native, and Divooka Compute was to. Still open, and no longer simple: `BuildDivooka.ps1` publishing `easy` with `-p:EasyShellBuild=Native`, whose build machine then needs the C++ linker and which would take `LOADASSEMBLY` away from Divooka Assistant, and the game's own NativeAOT publish | 1 day |
 | 4, WebAssembly | EasyShell side: keep `TerminalState`'s P/Invokes unreachable on browser and WASI, and give a wasm build only Computation. ManagedWasm side: stubs or a WASI target for unused imports, and console input (its M3). Then a PocketOS host over the kernel's imports | EasyShell half a day; the rest is ManagedWasm's roadmap |
 
 ## Recommendation

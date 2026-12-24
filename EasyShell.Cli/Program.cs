@@ -53,10 +53,11 @@ namespace EasyShell
                                   variables inside unquoted words, the environment, script
                                   arguments, the last exit code, the home folder
               $(cmd)              the same sub-command as (cmd)
+              $EasyNewline $EasyTab  a newline and a tab ("\n" is not an escape: Windows paths)
               export NAME=value   setenv NAME value
 
             Utilities (built in, the same on every machine; RUN <name> reaches a program instead):
-              echo pwd ls cat head tail grep find wc sort uniq diff touch tee basename dirname
+              echo pwd ls dir cat head tail grep find wc sort uniq diff touch tee basename dirname
               which env sleep json csv unzip
               e.g.  grep -rn TODO src --include "*.cs"     find . -name "*.log" -delete
                     curl -s $Url | json .items[0].name     csv data.csv name | sort | uniq -c

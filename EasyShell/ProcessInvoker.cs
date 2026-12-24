@@ -95,7 +95,7 @@ namespace EasyShell
                 // an interactive fallback - blocks forever instead of seeing EOF and moving on.
                 // When the child is SUPPOSED to read the console, use RunForeground instead.
                 RedirectStandardInput = true,
-                CreateNoWindow = true
+                CreateNoWindow = CreateNoWindow
             };
             SetProgram(psi, exe, args);
 
@@ -180,7 +180,7 @@ namespace EasyShell
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 RedirectStandardInput = true,
-                CreateNoWindow = true
+                CreateNoWindow = CreateNoWindow
             };
             SetProgram(psi, exe, args);
 
@@ -413,6 +413,11 @@ namespace EasyShell
                 onLine(DecodeLine(line));
             onLine(null);
         });
+
+        /// <summary>
+        /// Whether a captured child gets a console of its own. On Windows a child started with CreateNoWindow gets a NEW, hidden console on the system's OEM code page, rather than this process's - so `cmd /c echo 中` printed `?` even after `easy` had set its console to UTF-8, because cmd wrote for a console nobody had touched. A child of a process that has a console therefore shares it, as it would under any other shell; only a process without one (a GUI host) asks for a hidden console, so that no window appears.
+        /// </summary>
+        private static bool CreateNoWindow => !OperatingSystem.IsWindows() || GetConsoleOutputCP() == 0;
 
         private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 

@@ -210,6 +210,35 @@ namespace EasyShell.Tests.Scenarios
         }
 
         [Fact]
+        public void NewlinesArraysAndQuietAssemblyLoads()
+        {
+            using TempDirectory temp = new();
+            temp.WriteFile("hidden/.h");
+            temp.WriteFile("hidden/sub/x.txt");
+            ShellResult r = Shell.Run("""
+                print (|| "a" $EasyNewline "b" $EasyTab "c")
+                print (System.String.Split "x,y,z" ",")
+                FOREACH $p (System.String.Split "1,2" ",")
+                  print $p
+                END
+                LOADASSEMBLY "System.Text.Json"
+                dir /s /a hidden
+                """, temp.Root);
+            Assert.True(r.ExitCode == 0, r.ToString());
+            char s = Path.DirectorySeparatorChar;
+            Assert.Equal(["a", "b\tc", "x", "y", "z", "1", "2", "hidden:", ".h", "sub", "", $"hidden{s}sub:", "x.txt"], r.Lines);
+        }
+
+        [Fact]
+        public void ADottedNameThatResolvesToNothingSaysSo()
+        {
+            ShellResult r = Shell.Run("Contoso.Data.Analysis.CsvFiles.ReadCSV \"x.csv\"");
+            Assert.Equal(127, r.ExitCode);
+            Assert.Contains("does not resolve as a .NET member", r.Err);
+            Assert.DoesNotContain("cannot find the file", r.Err);
+        }
+
+        [Fact]
         public void PrintJoinsWordsAndStillFormats()
         {
             ShellResult r = Shell.Run("""

@@ -15,9 +15,22 @@ namespace EasyShell.Types
                 ValueKind.Int => ((int)Data!).ToString(CultureInfo.InvariantCulture),
                 ValueKind.Bool => ((bool)Data!) ? "TRUE" : "FALSE",
                 ValueKind.Double => ((double)Data!).ToString(CultureInfo.InvariantCulture),
-                ValueKind.Handle => Data?.ToString() ?? "",
+                ValueKind.Handle => HandleText(Data),
                 _ => Data?.ToString() ?? ""
             };
+
+        /// <summary>A handle as text. An array or a list is its elements, one per line - which is what `print (System.String.Split $Csv ",")` means, and what FOREACH and a pipe read back - where it used to print its type name, `System.String[]`.</summary>
+        private static string HandleText(object? data) => data switch
+        {
+            null => "",
+            System.Collections.IList list => string.Join("\n", System.Linq.Enumerable.Select(System.Linq.Enumerable.Cast<object?>(list), e => e switch
+            {
+                bool b => b ? "TRUE" : "FALSE",
+                IFormattable f => f.ToString(null, CultureInfo.InvariantCulture),
+                _ => e?.ToString() ?? "",
+            })),
+            _ => data.ToString() ?? "",
+        };
 
         public bool AsBool()
         {

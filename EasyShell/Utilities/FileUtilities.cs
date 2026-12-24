@@ -175,6 +175,33 @@ namespace EasyShell.Utilities
             char separator = shown.Contains('/') && !shown.Contains('\\') ? '/' : Path.DirectorySeparatorChar;
             return shown + separator + name;
         }
+
+        /// <summary>
+        /// dir [/b] [/s] [/a] [/o:d] [path...]: `ls` under the name Windows people type, taking cmd's switches - /s descends (-R), /a shows hidden names (-a), /o:d and /o-d sort by time (-t) - and ls's own options too. /b is accepted and changes nothing, since every listing here is bare names already. A switch it does not know is refused, as an unknown option is.
+        /// </summary>
+        public static int Dir(UtilityContext c)
+        {
+            List<string> translated = [];
+            foreach (string argument in c.Arguments)
+            {
+                if (argument.Length < 2 || argument[0] != '/' || argument.IndexOf('/', 1) >= 0 || argument.Contains('\\'))
+                {
+                    translated.Add(argument);
+                    continue;
+                }
+                string option = argument[1..].ToLowerInvariant();
+                switch (option)
+                {
+                    case "b" or "w" or "p": break;
+                    case "s": translated.Add("-R"); break;
+                    case "a" or "ah" or "a:h": translated.Add("-a"); break;
+                    case "o:d" or "od" or "o-d" or "o:-d": translated.Add("-t"); break;
+                    case "o" or "o:n" or "on": break;
+                    default: return Options.Usage(c, $"unknown switch '{argument}'", "dir [/b] [/s] [/a] [/o:d] [path...]  (or ls's options)");
+                }
+            }
+            return Ls(new UtilityContext(c, translated));
+        }
         #endregion
 
         #region cat, head, tail, tee, touch

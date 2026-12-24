@@ -105,6 +105,18 @@ namespace EasyShell.Tests.Scenarios
         }
 
         [Fact]
+        public void ACmdBuiltinsNonAsciiOutputArrivesWhole()
+        {
+            // cmd writes in its console's code page. Each captured child used to get a console of its own, on the OEM code page, so `echo 中` came back as `?` even after easy had switched its own console to UTF-8.
+            if (!OperatingSystem.IsWindows())
+                return;
+            using TempDirectory temp = new();
+            ShellResult r = Start(temp.Root, null, "-c", "cmd /c echo 中 é; $x = (cmd /c echo 日本); print $x; cmd /c echo ✓ | cat");
+            Assert.True(r.ExitCode == 0, r.ToString());
+            Assert.Equal("中 é\n日本\n✓\n", r.Out);
+        }
+
+        [Fact]
         public void AScriptFileWithArguments()
         {
             using TempDirectory temp = new();

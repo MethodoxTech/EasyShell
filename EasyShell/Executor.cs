@@ -226,6 +226,12 @@ namespace EasyShell
             if (!environmentOnly && name.Equals(LastExitCodeVariable, StringComparison.OrdinalIgnoreCase))
                 return new Value(ValueKind.Int, 0);
 
+            // A newline and a tab, since a double-quoted string takes no \n or \t: those would turn `"C:\new\tools"` into a line break and a tab, and a Windows path is far more often what was meant. `echo -e` reads them too.
+            if (!environmentOnly && name.Equals("EasyNewline", StringComparison.OrdinalIgnoreCase))
+                return new Value(ValueKind.String, "\n");
+            if (!environmentOnly && name.Equals("EasyTab", StringComparison.OrdinalIgnoreCase))
+                return new Value(ValueKind.String, "\t");
+
             // `$1`, `$2`...: the script's arguments by position, as a script from another shell expects - `$1` is `(arg 0)`, and one that was not passed is empty.
             if (!environmentOnly && name.Length > 0 && name.All(char.IsAsciiDigit) && int.TryParse(name, out int position) && position >= 1)
                 return new Value(ValueKind.String, position <= rt.ScriptArguments.Length ? rt.ScriptArguments[position - 1] : string.Empty);
@@ -547,7 +553,9 @@ namespace EasyShell
 
                 try
                 {
-                    return new Value(ValueKind.String, rt.Host.Library.LoadAssembly(assemblyRef));
+                    // The assembly's name is the value of `(LOADASSEMBLY ...)`; as a statement it is printed by nobody, since a script's output should be what the script means to say.
+                    string loaded = rt.Host.Library.LoadAssembly(assemblyRef);
+                    return statementContext ? Value.Null : new Value(ValueKind.String, loaded);
                 }
                 catch (EasyShellException e)
                 {
@@ -679,9 +687,15 @@ namespace EasyShell
                 : new Value(ValueKind.String, result.BestText);
         }
 
+        /// <summary>A name shaped like a .NET member - dots, no path separator, no program extension - so "not a command" can say that it did not resolve as one either.</summary>
+        private static bool IsDottedName(string name)
+            => name.Contains('.') && name.IndexOfAny(['/', '\\']) < 0
+            && !name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && !name.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) && !name.EndsWith(".bat", StringComparison.OrdinalIgnoreCase);
+
         /// <summary>Why a program did not run, as a script error: "not a command" for a name nothing answers to (exit code 127, as in every shell), the timeout or the operating system's reason otherwise.</summary>
         internal static EasyShellException FailedToStart(string program, Exception e, int line) => e switch
         {
+            ProgramNotFoundException when IsDottedName(program) => new EasyShellException($"{line}: '{program}' is not a command: no program on PATH has that name, and it does not resolve as a .NET member of any assembly loaded so far - LOADASSEMBLY the assembly that defines it first (the Full build), or check the spelling.", 127),
             ProgramNotFoundException => new EasyShellException($"{line}: {e.Message}", 127),
             TimeoutException => new EasyShellException($"{line}: Failed to execute '{program}': {e.Message}", 124),
             _ => new EasyShellException($"{line}: Failed to execute '{program}': {e.Message}", 126),

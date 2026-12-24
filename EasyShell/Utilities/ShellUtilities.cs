@@ -36,6 +36,7 @@ namespace EasyShell.Utilities
             ["echo"] = FileUtilities.Echo,
             ["pwd"] = FileUtilities.Pwd,
             ["ls"] = FileUtilities.Ls,
+            ["dir"] = FileUtilities.Dir,
             ["cat"] = FileUtilities.Cat,
             ["head"] = FileUtilities.Head,
             ["tail"] = FileUtilities.Tail,
@@ -94,6 +95,17 @@ namespace EasyShell.Utilities
             Input = input;
             _console = host.Console;
             _buffer = streamToConsole ? null : new StringBuilder();
+        }
+
+        /// <summary>The same run with other arguments - output, input and name shared - for a utility that is another one under a different spelling (`dir` is `ls`).</summary>
+        public UtilityContext(UtilityContext run, IReadOnlyList<string> arguments)
+        {
+            Host = run.Host;
+            Name = run.Name;
+            Arguments = arguments;
+            Input = run.Input;
+            _console = run._console;
+            _buffer = run._buffer;
         }
 
         public ShellHost Host { get; }

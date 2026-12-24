@@ -102,6 +102,8 @@ Under the JIT nothing changes: the default library is still the whole runtime, a
 
 No syntax changes.
 
+The built-in utilities (`ls`, `grep`, `json` and the rest, `Utilities/`) are ordinary compiled code, not calls through the library, so the Native build has every one of them; `json` reads documents with `JsonNode` and writes them with `Utf8JsonWriter`, which need no reflection. A Native `easy` is also the quick one to start - about a third of the Full build's start-up when it was measured - which matters to a program that starts it for every command.
+
 ## What it means for PocketOS
 
 *Done in Round 5. This section first described the plan; the paragraph at its end says what landed.*

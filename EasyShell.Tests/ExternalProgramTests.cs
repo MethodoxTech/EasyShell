@@ -163,7 +163,9 @@ namespace EasyShell.Tests
                 """));
 
             Assert.Contains("2:", e.Message);
-            Assert.Contains("Failed to execute", e.Message);
+            // Said in plain words, before anything was started, and worth 127 to whoever ran the script, as in every other shell.
+            Assert.Contains("is not a command", e.Message);
+            Assert.Equal(127, e.ExitCode);
         }
 
         [Fact]

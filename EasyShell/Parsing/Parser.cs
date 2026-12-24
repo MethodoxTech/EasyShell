@@ -64,6 +64,13 @@ namespace EasyShell.Parsing
                     break;
                 }
 
+                if (untilEndKeywords && head.Equals("CATCH", StringComparison.OrdinalIgnoreCase))
+                {
+                    stoppedBy = "CATCH";
+                    idx--; // Let caller consume
+                    break;
+                }
+
                 // Assignment: $NAME = <value...>
                 if (tokens[0].Kind == TokKind.VarRef && tokens.Count >= 3 && tokens[1].Text == "=")
                 {
@@ -147,6 +154,49 @@ namespace EasyShell.Parsing
                         throw Err(lineNo, "WHILE block missing END.");
 
                     stmts.Add(new WhileStatement(lineNo, condArg, body));
+                    continue;
+                }
+
+                // FOREACH $Item <value...>
+                if (head.Equals("FOREACH", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (tokens.Count < 3 || tokens[1].Kind != TokKind.VarRef)
+                        throw Err(lineNo, "FOREACH syntax: FOREACH $Item <value...>, e.g. FOREACH $File (ls *.txt)");
+                    List<Arg> sources = ParseArgTokens(lineNo, tokens.Skip(2).ToList());
+
+                    Block body = ParseBlock(lines, ref idx, untilEndKeywords: true, out string? stop);
+                    if (stop != "END")
+                        throw Err(lineNo, "FOREACH block missing END.");
+
+                    stmts.Add(new ForEachStatement(lineNo, tokens[1].Text[1..], sources, body));
+                    continue;
+                }
+
+                // TRY ... CATCH [$Name] ... END
+                if (head.Equals("TRY", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (tokens.Count != 1) throw Err(lineNo, "TRY stands alone on its line; the block runs until CATCH or END.");
+
+                    Block body = ParseBlock(lines, ref idx, untilEndKeywords: true, out string? stop);
+                    string errorVar = Executor.ErrorVariable;
+                    Block? catchBody = null;
+
+                    if (stop == "CATCH")
+                    {
+                        (int catchLine, string catchRaw) = lines[idx++];
+                        List<Token> catchTokens = Tokenizer.Tokenize(StripComment(catchRaw).Trim(), catchLine);
+                        if (catchTokens.Count == 2 && catchTokens[1].Kind == TokKind.VarRef)
+                            errorVar = catchTokens[1].Text[1..];
+                        else if (catchTokens.Count != 1)
+                            throw Err(catchLine, "CATCH syntax: CATCH, or CATCH $Name to choose the variable that receives the message.");
+
+                        catchBody = ParseBlock(lines, ref idx, untilEndKeywords: true, out stop);
+                    }
+
+                    if (stop != "END")
+                        throw Err(lineNo, "TRY block missing END.");
+
+                    stmts.Add(new TryStatement(lineNo, body, errorVar, catchBody));
                     continue;
                 }
 
@@ -250,33 +300,76 @@ namespace EasyShell.Parsing
             while ((line = sr.ReadLine()) is not null)
             {
                 ln++;
-                list.Add((ln, line));
+                foreach (string statement in SplitStatements(StripComment(line)))
+                    list.Add((ln, statement));
             }
             return list;
         }
 
         /// <summary>
-        /// Drops a trailing '#' comment. A '#' inside a double-quoted string is kept, so
+        /// One line, cut at each ';' that is outside quotes and parentheses, so `cd build; ls` and `IF $Ok; print yes; END` are as good as writing the statements on lines of their own - which is how a whole script fits on the one line `easy -c` takes. Each piece keeps the line number it came from.
+        /// </summary>
+        internal static List<string> SplitStatements(string line)
+        {
+            if (!line.Contains(';'))
+                return [line];
+
+            List<string> statements = [];
+            int start = 0;
+            int depth = 0;
+            for (int i = 0; i < line.Length; i++)
+            {
+                int quoteEnd = SkipQuoted(line, i);
+                if (quoteEnd != i) { i = quoteEnd; continue; }
+
+                char c = line[i];
+                if (c == '(') depth++;
+                else if (c == ')') depth = Math.Max(0, depth - 1);
+                else if (c == ';' && depth == 0)
+                {
+                    statements.Add(line[start..i]);
+                    start = i + 1;
+                }
+            }
+            statements.Add(line[start..]);
+            return statements;
+        }
+
+        /// <summary>
+        /// Where a quoted string starting at <paramref name="i"/> ends - the index of its closing quote - or <paramref name="i"/> itself when no string starts there. Double quotes take the tokenizer's two escapes; a single quote opens a string only at the start of a word, exactly as the tokenizer reads it, so the apostrophe in `don't` opens nothing.
+        /// </summary>
+        private static int SkipQuoted(string line, int i)
+        {
+            char c = line[i];
+            if (c == '"')
+            {
+                for (int j = i + 1; j < line.Length; j++)
+                {
+                    if (line[j] == '\\' && j + 1 < line.Length && (line[j + 1] == '\\' || (line[j + 1] == '"' && line.IndexOf('"', j + 2) >= 0))) { j++; continue; }
+                    if (line[j] == '"') return j;
+                }
+                return line.Length - 1;   // unterminated: the tokenizer reports it
+            }
+            if (c == '\'' && (i == 0 || char.IsWhiteSpace(line[i - 1]) || line[i - 1] is '(' or ')' or '|' or '&' or '<' or '>' or '=' or ';'))
+            {
+                int close = line.IndexOf('\'', i + 1);
+                return close < 0 ? line.Length - 1 : close;
+            }
+            return i;
+        }
+
+        /// <summary>
+        /// Drops a trailing '#' comment. A '#' inside a quoted string is kept, so
         /// `print "Issue #42"` survives - naive truncation turned that into an unterminated string.
         /// </summary>
         public static string StripComment(string line)
         {
-            bool inQuote = false;
-
             for (int i = 0; i < line.Length; i++)
             {
-                char c = line[i];
+                int quoteEnd = SkipQuoted(line, i);
+                if (quoteEnd != i) { i = quoteEnd; continue; }
 
-                // Same minimal escapes the tokenizer honors
-                if (inQuote && c == '\\' && i + 1 < line.Length && (line[i + 1] == '"' || line[i + 1] == '\\'))
-                {
-                    i++;
-                    continue;
-                }
-
-                if (c == '"')
-                    inQuote = !inQuote;
-                else if (c == '#' && !inQuote)
+                if (line[i] == '#')
                     return line[..i];
             }
 
@@ -338,6 +431,93 @@ namespace EasyShell.Parsing
             return new EasyShellException($"{prefix}{line}: {msg}");
         }
 
+        /// <summary>
+        /// An unquoted word with variables inside it: `$HOME/projects`, `$Root\bin\$Config`, `${Name}-v2.zip`, `$env:APPDATA\Code`. Such a word used to be taken literally, so `cd $HOME/projects` went looking for a folder called `$HOME/projects`; a whole word that is one variable was always a reference, and this extends the same reading to a variable inside one. A name runs over letters, digits, '_' and '-', as a whole-word reference does; braces end it anywhere; `$env:NAME` is the environment variable NAME, for whoever arrives with PowerShell's spelling. A '$' that starts no name - `C$`, `$$`, `\\server\c$\share` - stays a dollar sign. Quoted text is never interpolated.
+        /// </summary>
+        private static bool TryParseInterpolation(int line, string text, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out InterpolatedArg? result)
+        {
+            result = null;
+            if (!text.Contains('$'))
+                return false;
+
+            List<Arg> parts = [];
+            System.Text.StringBuilder literal = new();
+            System.Text.StringBuilder literalOnly = new();
+            bool found = false;
+
+            void FlushLiteral()
+            {
+                if (literal.Length == 0) return;
+                parts.Add(new AtomArg(line, literal.ToString(), true));
+                literal.Clear();
+            }
+
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if (c == '$' && i + 1 < text.Length)
+                {
+                    string? name = null;
+                    int end = i;
+                    // `$?`, the last exit code, as in every POSIX shell.
+                    if (text[i + 1] == '?')
+                    {
+                        name = Executor.LastExitCodeVariable;
+                        end = i + 1;
+                    }
+                    else
+                    if (text[i + 1] == '{')
+                    {
+                        int close = text.IndexOf('}', i + 2);
+                        if (close > i + 2)
+                        {
+                            name = text[(i + 2)..close];
+                            end = close;
+                        }
+                    }
+                    else
+                    {
+                        int j = i + 1;
+                        while (j < text.Length && Tokenizer.IsIdentChar(text[j])) j++;
+                        if (j > i + 1)
+                        {
+                            name = text[(i + 1)..j];
+                            end = j - 1;
+                            // $env:NAME
+                            if (name.Equals("env", StringComparison.OrdinalIgnoreCase) && j < text.Length && text[j] == ':')
+                            {
+                                int k = j + 1;
+                                while (k < text.Length && (char.IsLetterOrDigit(text[k]) || text[k] == '_')) k++;
+                                if (k > j + 1)
+                                {
+                                    name = "env:" + text[(j + 1)..k];
+                                    end = k - 1;
+                                }
+                            }
+                        }
+                    }
+
+                    if (name is not null)
+                    {
+                        FlushLiteral();
+                        parts.Add(new VarRefArg(line, name));
+                        found = true;
+                        i = end;
+                        continue;
+                    }
+                }
+
+                literal.Append(c);
+                literalOnly.Append(c);
+            }
+
+            if (!found)
+                return false;
+            FlushLiteral();
+            result = new InterpolatedArg(line, parts, literalOnly.ToString());
+            return true;
+        }
+
         private static List<Arg> ParseArgTokens(int line, List<Token> tokens)
         {
             // Convert tokens into Args, but also fold parenthesized sub-commands into ExprArg.
@@ -373,6 +553,12 @@ namespace EasyShell.Parsing
                 if (t.Kind == TokKind.VarRef)
                 {
                     args.Add(new VarRefArg(line, t.Text[1..]));
+                    continue;
+                }
+
+                if (t.Kind == TokKind.Word && !t.WasQuoted && TryParseInterpolation(line, t.Text, out InterpolatedArg? interpolated))
+                {
+                    args.Add(interpolated);
                     continue;
                 }
 

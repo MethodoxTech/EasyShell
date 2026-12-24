@@ -12,7 +12,7 @@ Potential additions:
 
 Current:
 
-- [ ] Test with more real-world use cases
+- [x] ~~Test with more real-world use cases~~ `EasyShell.Tests/Scenarios/` holds the everyday and development scenarios - files, text, pipes, programs, archives, web APIs, scripts - and `CliScenarios` runs the real `easy`.
 - [x] ~~Draft build script~~ `BuildScripts/BuildEasyShell.easy` builds EasyShell itself, and Parcel NExT's `Pure2/BuildScripts/PublishPure.easy` publishes Pure and Pure Notebook - the first real-world script written against this shell, and the source of the two additions below.
 - [ ] Publish to Itch.io
 - [ ] Create Visual Shell script for publishing whole Steam Divooka explore distribution
@@ -33,7 +33,7 @@ Commands:
 Enhance syntax:
 
 - [ ] Array/List (may utilize built-in C# construct?)
-- [ ] Foreach
+- [x] ~~Foreach~~ `FOREACH $Item <values...> ... END`, over lines, wildcard matches, words and collections.
 - [ ] SWITCH... CASE ... END (On the other hand, we should try to reduce surface and eliminate keywords)
 
 Manual testing:
@@ -47,11 +47,11 @@ Enhancement:
 - [x] (Phase 2) Add error code or at least know when a program exited with error - external
       programs now set `$LAST_EXIT_CODE` and abort the script on non-zero unless
       `$EasyContinueOnError` is TRUE; `$EasyProcessTimeoutSeconds` bounds a single program.
-- (Phase 2) Try.. Exception.. End.
+- [x] ~~(Phase 2) Try.. Exception.. End.~~ `TRY ... CATCH [$Name] ... END`, and `a || b` for one command.
 - (Phase 2) Support PIPE, WRITE/READ/APPEND for piping and redirection
-- (Phase 3) FOREACH $Array $Item...END
+- [x] ~~(Phase 3) FOREACH $Array $Item...END~~ See FOREACH above; a .NET collection handle iterates element by element.
 - (Phase 2) Common built-ins for "6) File system conveniences"
-- GETENV, SETENV
+- [x] ~~GETENV, SETENV~~ Both exist, plus `export NAME=value`, `$NAME` falling back to the environment, and `$env:NAME`.
 - [x] (Logging) During error, print line number so we can know which line is causing issue, e.g. Let's change `BuildEasyShell.easy` last line to `zip $PublishFolder\* $ArchivePath` which will raise an exception.
     * Reflection/alias failures are now tagged with the script line, and the message is the callee's own complaint rather than "Exception has been thrown by the target of an invocation".
 
@@ -133,11 +133,18 @@ REPL:
 
 Features:
 
-- [ ] (Proper shell) Piping: at least the rudimentary form (aka. not stream based)? Make sure it works cross-platform.
-- [ ] (Utility) Can our syntax support ending in `;` and thus single-line for entire script?
+- [x] ~~(Proper shell) Piping: at least the rudimentary form (aka. not stream based)? Make sure it works cross-platform.~~ Pipes and redirection of both streams, collected rather than streamed between stages.
+- [x] ~~(Utility) Can our syntax support ending in `;` and thus single-line for entire script?~~ `;` separates statements outside quotes and parentheses, blocks included; `easy -c` takes such a line.
 
 Documentation:
 
 - [ ] Tutorials on YouTube
 - [ ] Ask ChatGPT to generate a comprehensive user guide based on latest (full source code + incomplete README)
 - [ ] Update Methodox Wiki for Easy Shell
+Shell gaps still open (from the scenario suite, December 2026):
+
+- [ ] Stages of a pipeline run one after another with their text collected, not concurrently: fine for a build log, wrong for `tail -f` (refused) or a producer that never ends.
+- [ ] No here-documents (`cat <<EOF`) and no backtick substitution; `$(cmd)` and `(cmd)` are the sub-command.
+- [ ] Double-quoted strings are never interpolated (`"$Name"` is literal); unquoted words are. Interpolating inside quotes would change the meaning of existing scripts, so it would need its own syntax.
+- [ ] No job control: no `&`, no `fg`, no Ctrl+Z.
+- [ ] `sed`, `awk`, `cut`, `tr` and `xargs` are not built in; `rpl`/`regrpl`, `csv` and `FOREACH` cover the common cases, and where Git's copies are on PATH they run as programs.

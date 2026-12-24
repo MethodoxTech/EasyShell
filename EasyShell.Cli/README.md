@@ -6,6 +6,8 @@ It is built two ways, chosen with `-p:EasyShellBuild=Full|Native`: the Full buil
 
 Options (`--help`, `--version`, `--build`, `--repl`) are read only before the script path; everything after it is the script's.
 
+`easy -c "<commands>" [args...]` runs one command line - statements separated by `;` - from the working directory, as a script; it is what a program or an agent starts. Its exit code is the script's (see the repository README's "Run" section), and on Windows the console is switched to UTF-8 for the run and restored afterwards (`UseUtf8Console`).
+
 `easy --repl` (or `easy` with no arguments) is a real line-editing prompt. `HostConsole`
 implements `IShellLineInput` over `System.Console`, so the editor sees individual keys and gets
 cursor motion, history and Tab completion; `ShellCompletionSource` is what Tab offers, namely

@@ -131,5 +131,54 @@ namespace EasyShell.Tests
             Assert.Contains("42", e.Message);
             Assert.Contains("Unterminated", e.Message);
         }
+
+        #region Shell habits
+        [Fact]
+        public void EqualsAndBangInsideAWordArePartOfIt()
+        {
+            // `git log --format=%H` used to reach git as three arguments: --format, = and %H.
+            Assert.Equal(["git", "log", "--format=%H", "-p:Configuration=Release", "KEY=VALUE", "hi!"], Texts("git log --format=%H -p:Configuration=Release KEY=VALUE hi!"));
+            // ...while an assignment and a compound assignment still split without spaces.
+            Assert.Equal(["$X", "=", "5"], Texts("$X=5"));
+            Assert.Equal(["$n", "+=", "1"], Texts("$n+=1"));
+            Assert.Equal(["!=", "$a", "1"], Texts("!= $a 1"));
+        }
+
+        [Fact]
+        public void SingleQuotesAreLiteralAndOnlyOpenAtTheStartOfAWord()
+        {
+            Assert.Equal(["echo", @"a ""b"" \n C:\x\"], Texts(@"echo 'a ""b"" \n C:\x\'"));
+            Assert.True(Tokenize("'*.txt'")[0].WasQuoted);
+            Assert.Equal(["don't", "O'Brien"], Texts("don't O'Brien"));
+        }
+
+        [Fact]
+        public void QuotedAndUnquotedPartsMakeOneWord()
+        {
+            Assert.Equal(["--name=a b", "--format=%h %s", "ab"], Texts(@"--name='a b' --format=""%h %s"" ""a""b"));
+            Assert.True(Tokenize("--name='a b'")[0].WasQuoted);
+            Assert.Equal([""], Texts(@""""""));
+        }
+
+        [Fact]
+        public void StreamRedirectionsAndChainsAreOperators()
+        {
+            Assert.Equal(["cmd", "2>&1", "2>", "err", "2>>", "log", ">&2", "&>", "all", ">", "out"], Texts("cmd 2>&1 2>err 2>>log >&2 &>all 1>out"));
+            Assert.Equal(["a", "&&", "b", "||", "c"], Texts("a && b || c"));
+            Assert.Equal(["a&b"], Texts("a&b"));
+            // A comparison is still a comparison.
+            Assert.Equal([">=", "2", "1"], Texts(">= 2 1"));
+            Assert.Equal([">", "2", "1"], Texts("> 2 1"));
+        }
+
+        [Fact]
+        public void WindowsPathsInDoubleQuotes()
+        {
+            // A UNC path keeps both of its leading backslashes, and a folder's trailing backslash does not swallow the closing quote.
+            Assert.Equal([@"\\server\share\file.txt"], Texts(@"""\\server\share\file.txt"""));
+            Assert.Equal(["cd", @"C:\Program Files\"], Texts(@"cd ""C:\Program Files\"""));
+            Assert.Equal([@"a""b", "c"], Texts(@"""a\""b"" c"));
+        }
+        #endregion
     }
 }

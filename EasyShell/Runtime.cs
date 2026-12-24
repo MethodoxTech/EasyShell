@@ -34,6 +34,9 @@ namespace EasyShell
         public readonly Dictionary<string, Block> Functions =
             new(StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>How many times an exit code has been recorded - so a command chain can tell whether the command it just ran recorded one, without resetting the code a later `$?` has to read.</summary>
+        internal int ExitCodeWrites;
+
         #region Variables
         public void Inject(string name, ValueKind kind, object? value)
         {
@@ -93,6 +96,14 @@ namespace EasyShell
         {
             Variable v = GetVar(name);
             v.Set(value);
+        }
+        /// <summary>
+        /// Binds the name afresh to the value, with the value's own kind, whatever the name held before - what a loop variable and a caught error need. Assigning instead would coerce: a FOREACH over file names into a variable that once held 0 would hand the body a 0 for every file.
+        /// </summary>
+        public void Rebind(string name, Value value)
+        {
+            _vars.Remove(name);
+            AssignOrDeclare(name, value);
         }
         public void AssignOrDeclare(string name, Value value)
         {

@@ -47,6 +47,14 @@ namespace EasyShell.Hosting
             return host.FileSystem.FileExists(path) || host.FileSystem.DirectoryExists(path);
         }
 
+        /// <summary>Whether the path names an existing folder - the case where cp and mv put things inside it rather than in its place.</summary>
+        public static bool IsDirectory(ShellHost host, string path)
+            => !string.IsNullOrWhiteSpace(path) && host.FileSystem.DirectoryExists(Expand(host, path));
+
+        /// <summary>Where <paramref name="source"/> lands when it is copied or moved into <paramref name="folder"/>: the folder, then the source's own name.</summary>
+        public static string Into(ShellHost host, string source, string folder)
+            => host.FileSystem.Combine(Expand(host, folder), host.FileSystem.GetFileName(Expand(host, source).TrimEnd('/', '\\')));
+
         public static bool Remove(ShellHost host, string path)
         {
             if (string.IsNullOrWhiteSpace(path)) return false;

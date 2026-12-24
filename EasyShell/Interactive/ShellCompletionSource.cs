@@ -87,9 +87,9 @@ namespace EasyShell.Interactive
         }
 
         /// <summary>The language's own command set - case-insensitive, because the language is.</summary>
-        private static void AddCommands(SortedSet<string> results, string word)
+        private void AddCommands(SortedSet<string> results, string word)
         {
-            foreach (string name in Executor.BuiltinCommandNames)
+            foreach (string name in Executor.BuiltinCommandNames.Concat(_runtime.Host.Utilities.Names))
                 if (name.StartsWith(word, StringComparison.OrdinalIgnoreCase))
                     results.Add(name);
         }

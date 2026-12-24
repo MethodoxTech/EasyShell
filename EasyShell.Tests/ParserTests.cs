@@ -2,6 +2,7 @@ using EasyShell.Exceptions;
 using EasyShell.Parsing;
 using EasyShell.Tests.Infrastructure;
 using Xunit;
+using System.Linq;
 
 namespace EasyShell.Tests
 {
@@ -216,6 +217,73 @@ namespace EasyShell.Tests
             Assert.Contains("not colon-terminated", e.Message);
         }
 
+        #endregion
+
+        #region Statement separators, loops, error handling, interpolation
+        [Fact]
+        public void SemicolonsSeparateStatementsOutsideQuotesAndParentheses()
+        {
+            Block block = Parse("""print "a; b"; print 'c; d' ; $x = (+ 1 2)""");
+            Assert.Equal(3, block.Statements.Count);
+            Assert.All(block.Statements, s => Assert.Equal(1, s.Line));
+            Assert.Equal(["print \"a; b\"", " print 'c; d' ", " $x = (+ 1 2)"], Parser.SplitStatements("""print "a; b"; print 'c; d' ; $x = (+ 1 2)"""));
+            Assert.Single(Parser.SplitStatements("print (|| a \";\")"));
+        }
+
+        [Fact]
+        public void ABlockFitsOnOneLine()
+        {
+            Block block = Parse("IF TRUE; print yes; ELSE; print no; END");
+            IfStatement iff = Assert.IsType<IfStatement>(Assert.Single(block.Statements));
+            Assert.Single(iff.Branches[0].Body.Statements);
+            Assert.Single(iff.ElseBody!.Statements);
+        }
+
+        [Fact]
+        public void ForEachTakesAVariableAndItsSources()
+        {
+            ForEachStatement loop = Assert.IsType<ForEachStatement>(Assert.Single(Parse("""
+                FOREACH $f *.txt (ls) "x"
+                  print $f
+                END
+                """).Statements));
+            Assert.Equal("f", loop.VarName);
+            Assert.Equal(3, loop.Sources.Count);
+            Assert.Throws<EasyShellException>(() => Parse("FOREACH f x\nEND"));
+            Assert.Throws<EasyShellException>(() => Parse("FOREACH $f x"));
+        }
+
+        [Fact]
+        public void TryCatchNamesItsVariable()
+        {
+            TryStatement t = Assert.IsType<TryStatement>(Assert.Single(Parse("""
+                TRY
+                  print a
+                CATCH $Problem
+                  print $Problem
+                END
+                """).Statements));
+            Assert.Equal("Problem", t.ErrorVarName);
+            Assert.Single(t.CatchBody!.Statements);
+
+            TryStatement bare = Assert.IsType<TryStatement>(Assert.Single(Parse("TRY\nprint a\nEND").Statements));
+            Assert.Equal(Executor.ErrorVariable, bare.ErrorVarName);
+            Assert.Null(bare.CatchBody);
+            Assert.Throws<EasyShellException>(() => Parse("TRY\nprint a"));
+        }
+
+        [Fact]
+        public void VariablesInsideAnUnquotedWordAreInterpolated()
+        {
+            CommandStatement c = Assert.IsType<CommandStatement>(Assert.Single(Parse("""cat $Root/bin/${Name}.txt "$Root/literal" C$ \\srv\c$\x $env:APPDATA\x""").Statements));
+            InterpolatedArg first = Assert.IsType<InterpolatedArg>(c.Args[1]);
+            Assert.Equal(["Root", "Name"], first.Parts.OfType<VarRefArg>().Select(v => v.Name));
+            Assert.Equal("/bin/.txt", first.Literal);
+            Assert.IsType<AtomArg>(c.Args[2]);          // quoted: never interpolated
+            Assert.IsType<AtomArg>(c.Args[3]);          // C$: a dollar that starts no name
+            Assert.IsType<AtomArg>(c.Args[4]);          // an administrative share
+            Assert.Equal("env:APPDATA", Assert.IsType<VarRefArg>(Assert.IsType<InterpolatedArg>(c.Args[5]).Parts[0]).Name);
+        }
         #endregion
     }
 }

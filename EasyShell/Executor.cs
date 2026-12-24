@@ -37,6 +37,8 @@ namespace EasyShell
         /// An interactive host turns it on - <see cref="Interactive.EasyShellRepl"/> does.
         /// </summary>
         public const string InteractiveVariable = "EasyInteractive";
+        /// <summary>Where `TRY ... CATCH` puts the failure's message when CATCH names no variable of its own.</summary>
+        public const string ErrorVariable = "EasyError";
         #endregion
 
         #region Command Mapping
@@ -54,7 +56,7 @@ namespace EasyShell
             {
                 "NOT", "AND", "OR", "XOR", "??", "?:",
                 "RUN", "CALL", "ASSERT", "RETURN", "EXIT", "LOADASSEMBLY",
-                "IF", "ELSEIF", "ELSE", "WHILE", "FUNC", "END",
+                "IF", "ELSEIF", "ELSE", "WHILE", "FOREACH", "TRY", "CATCH", "FUNC", "END",
             };
 
         /// <summary>
@@ -151,6 +153,33 @@ namespace EasyShell
                         return;
                     }
 
+                case ForEachStatement f:
+                    {
+                        // The items are gathered before the body runs, so a body that changes what the source would say - deleting the files it is looping over - does not change the loop.
+                        foreach (Value item in ForEachItems(rt, f.Sources))
+                        {
+                            rt.Rebind(f.VarName, item);
+                            ExecuteBlock(rt, f.Body);
+                        }
+                        return;
+                    }
+
+                case TryStatement t:
+                    {
+                        try
+                        {
+                            ExecuteBlock(rt, t.Body);
+                        }
+                        catch (EasyShellException e)
+                        {
+                            // EXIT and RETURN are not failures and pass straight through; everything a script can get wrong - a program's exit code, a missing file, a failed ASSERT - lands here.
+                            rt.Rebind(t.ErrorVarName, new Value(ValueKind.String, e.Message));
+                            if (t.CatchBody is not null)
+                                ExecuteBlock(rt, t.CatchBody);
+                        }
+                        return;
+                    }
+
                 case CommandStatement cmd:
                     // Statement context: an external program streams its output live, so there is
                     // nothing left to echo afterwards (doing both printed everything twice).
@@ -174,11 +203,84 @@ namespace EasyShell
         {
             return arg switch
             {
-                VarRefArg vr => rt.GetVar(vr.Name).Value,
+                VarRefArg vr => ResolveVariable(rt, vr.Name, vr.Line),
                 AtomArg a => Value.FromLiteralToken(a.Text, a.WasQuoted),
                 ExprArg e => ExecuteCommand(rt, e.InnerCommandArgs, e.Line),
+                InterpolatedArg i => new Value(ValueKind.String, string.Concat(i.Parts.Select(p => EvaluateArg(rt, p).AsString()))),
                 _ => Value.Null
             };
+        }
+
+        /// <summary>
+        /// `$Name`: the script's variable when there is one, and otherwise the environment variable of that name - so `$PATH`, `$USERPROFILE` and `$HOME` read the way they do in every other shell rather than failing as undefined. `$env:Name` asks the environment only. On Windows, where HOME is usually not set, `$HOME` is the user's profile folder.
+        /// </summary>
+        public static Value ResolveVariable(Runtime rt, string name, int line = 0)
+        {
+            bool environmentOnly = name.StartsWith("env:", StringComparison.OrdinalIgnoreCase);
+            if (environmentOnly)
+                name = name[4..];
+            else if (rt.TryGetVar(name, out Variable? variable))
+                return variable.Value;
+
+            // Before any program has run, the last exit code is the 0 of nothing having failed.
+            if (!environmentOnly && name.Equals(LastExitCodeVariable, StringComparison.OrdinalIgnoreCase))
+                return new Value(ValueKind.Int, 0);
+
+            // A newline and a tab, since a double-quoted string takes no \n or \t: those would turn `"C:\new\tools"` into a line break and a tab, and a Windows path is far more often what was meant. `echo -e` reads them too.
+            if (!environmentOnly && name.Equals("EasyNewline", StringComparison.OrdinalIgnoreCase))
+                return new Value(ValueKind.String, "\n");
+            if (!environmentOnly && name.Equals("EasyTab", StringComparison.OrdinalIgnoreCase))
+                return new Value(ValueKind.String, "\t");
+
+            // `$1`, `$2`...: the script's arguments by position, as a script from another shell expects - `$1` is `(arg 0)`, and one that was not passed is empty.
+            if (!environmentOnly && name.Length > 0 && name.All(char.IsAsciiDigit) && int.TryParse(name, out int position) && position >= 1)
+                return new Value(ValueKind.String, position <= rt.ScriptArguments.Length ? rt.ScriptArguments[position - 1] : string.Empty);
+
+            string? value = rt.Host.Environment.GetVariable(name);
+            if (value is null && name.Equals("HOME", StringComparison.OrdinalIgnoreCase))
+                value = rt.Host.Environment.GetVariable("USERPROFILE");
+            if (value is not null)
+                return new Value(ValueKind.String, value);
+
+            // Unset is empty in the environment's own spelling, as in PowerShell; a bare name that is neither is the typo it usually is.
+            if (environmentOnly)
+                return new Value(ValueKind.String, string.Empty);
+            throw new EasyShellException(line > 0 ? $"{line}: Undefined variable: {name}" : $"Undefined variable: {name}");
+        }
+
+        /// <summary>FOREACH's items: every non-empty line of every value, with an unquoted wildcard expanded to the files it matches and a collection handle taken element by element.</summary>
+        private static List<Value> ForEachItems(Runtime rt, List<Arg> sources)
+        {
+            List<Value> items = [];
+            foreach (Arg source in sources)
+            {
+                if (source is AtomArg { WasQuoted: false } word && Globbing.Expand(rt.Host.FileSystem, word.Text) is { Count: > 0 } matches)
+                {
+                    items.AddRange(matches.Select(m => new Value(ValueKind.String, m)));
+                    continue;
+                }
+
+                Value value = EvaluateArg(rt, source);
+                if (value.Kind == ValueKind.Handle && value.Data is System.Collections.IEnumerable sequence and not string)
+                {
+                    foreach (object? element in sequence)
+                        items.Add(ShellCallBinder.WrapResult(element));
+                    continue;
+                }
+                if (value.Kind is ValueKind.Null)
+                    continue;
+                if (value.Kind is not ValueKind.String)
+                {
+                    items.Add(value);
+                    continue;
+                }
+                foreach (string line in value.AsString().Split('\n'))
+                {
+                    string item = line.TrimEnd('\r');
+                    if (item.Length > 0) items.Add(new Value(ValueKind.String, item));
+                }
+            }
+            return items;
         }
 
         private static List<Value> EvalArgs(Runtime rt, IEnumerable<Arg> args)
@@ -188,6 +290,10 @@ namespace EasyShell
         {
             if (args.Count == 0)
                 return Value.Null;
+
+            // `a && b` and `a || b`, before anything else: each side is a whole command line of its own, pipes included. Out of head position only, so `(|| $a $b)` is still concatenation.
+            if (TrySplitChain(args, out List<(string? Operator, List<Arg> Command)>? chain))
+                return ExecuteChain(rt, chain, line, statementContext);
 
             // Pipes and redirection are recognized here, in the one funnel both statements and
             // parenthesized expressions pass through, so `ls | wc -l` reads the same as a
@@ -214,7 +320,7 @@ namespace EasyShell
 
             // Host-routed built-ins: filesystem, console, environment, working directory.
             if (IsHostBuiltin(cmdName))
-                return ExecuteHostBuiltin(rt, cmdName, EvalArgs(rt, args.Skip(1)), line);
+                return ExecuteHostBuiltin(rt, cmdName, args.Skip(1).ToList(), line);
 
             // Command alias, when the host's library has its target
             if (Aliases.TryGetValue(cmdName, out string? target) && ShellCallBinder.CanResolveQualified(rt.Host.Library, target))
@@ -223,6 +329,10 @@ namespace EasyShell
                 // Equivalent to: target <args...>
                 return InvokeQualified(rt, target, EvalArgs(rt, args.Skip(1)), line);
             }
+
+            // The host's utilities - ls, cat, grep and the rest - ahead of PATH; see ShellUtilities for why.
+            if (rt.Host.Utilities.TryGet(cmdName, out Utilities.ShellUtility? utility))
+                return RunUtility(rt, cmdName, utility, ProgramArguments(rt, args.Skip(1)), input: null, line, statementContext);
 
             // Built-in: variable declarations
             if (IsDeclarateTypedVariableCommand(cmdName))
@@ -443,7 +553,9 @@ namespace EasyShell
 
                 try
                 {
-                    return new Value(ValueKind.String, rt.Host.Library.LoadAssembly(assemblyRef));
+                    // The assembly's name is the value of `(LOADASSEMBLY ...)`; as a statement it is printed by nobody, since a script's output should be what the script means to say.
+                    string loaded = rt.Host.Library.LoadAssembly(assemblyRef);
+                    return statementContext ? Value.Null : new Value(ValueKind.String, loaded);
                 }
                 catch (EasyShellException e)
                 {
@@ -486,25 +598,45 @@ namespace EasyShell
         }
 
         /// <summary>
-        /// The argument vector for an external program, with wildcards expanded: every unquoted literal word that is a pattern and matches something becomes the sorted list of what it matched; everything else is evaluated as usual. Only program arguments come through here - see <see cref="Globbing"/> for why language commands never do - and a variable or an expression is never expanded, because its value was not typed as a pattern.
+        /// The argument vector for an external program (or a utility, or a command that takes a list of files), with wildcards expanded: every unquoted literal word that is a pattern and matches something becomes the sorted list of what it matched. An unquoted word is otherwise passed exactly as it was typed - `1.10`, `007` and `yes` reach the program as those characters, not as the number 1.1, the number 7 or the boolean TRUE they would be as values. A variable or an expression is never expanded, because its value was not typed as a pattern; a word with a variable inside it (`$Root/*.txt`) is, by its literal part. A word that starts with `~/` starts in the home folder.
         /// </summary>
         internal static List<string> ProgramArguments(Runtime rt, IEnumerable<Arg> args)
         {
             List<string> result = [];
             foreach (Arg arg in args)
             {
-                if (arg is AtomArg { WasQuoted: false } word)
+                string? pattern = arg switch
                 {
-                    List<string> matches = Globbing.Expand(rt.Host.FileSystem, word.Text);
+                    AtomArg { WasQuoted: false } word => ExpandHome(rt, word.Text),
+                    InterpolatedArg interpolated when Globbing.HasPattern(interpolated.Literal) => EvaluateArg(rt, interpolated).AsString(),
+                    _ => null,
+                };
+                if (pattern is not null)
+                {
+                    List<string> matches = Globbing.Expand(rt.Host.FileSystem, pattern);
                     if (matches.Count > 0)
                     {
                         result.AddRange(matches);
+                        continue;
+                    }
+                    if (arg is AtomArg)
+                    {
+                        result.Add(pattern);
                         continue;
                     }
                 }
                 result.Add(EvaluateArg(rt, arg).AsString());
             }
             return result;
+        }
+
+        /// <summary>`~` and `~/rest` (or `~\rest`) as the home folder, the one tilde expansion every shell does.</summary>
+        private static string ExpandHome(Runtime rt, string word)
+        {
+            if (word != "~" && !word.StartsWith("~/", StringComparison.Ordinal) && !word.StartsWith("~\\", StringComparison.Ordinal))
+                return word;
+            string? home = rt.Host.Environment.GetVariable("HOME") ?? rt.Host.Environment.GetVariable("USERPROFILE");
+            return string.IsNullOrEmpty(home) ? word : home + word[1..];
         }
 
         /// <summary>
@@ -527,7 +659,7 @@ namespace EasyShell
                 }
                 catch (Exception e)
                 {
-                    throw new EasyShellException($"{line}: Failed to execute '{program}': {e.Message}");
+                    throw FailedToStart(program, e, line);
                 }
 
                 CheckExitCode(rt, program, foregroundExit, line);
@@ -537,14 +669,14 @@ namespace EasyShell
             ProcessInvoker.ProcessResult result;
             try
             {
-                // In statement context stream live so long builds show progress; in expression
-                // context stay quiet, because the caller wants the text as a value.
+                // In statement context stream live so long builds show progress - stdout to stdout and stderr to stderr, so whoever reads this shell's output can still tell them apart; in expression context stay quiet, because the caller wants the text as a value.
                 Action<string>? sink = statementContext ? rt.Host.Console.WriteLine : null;
-                result = rt.Host.Processes.RunCaptured(program, arguments, sink, GetProcessTimeout(rt));
+                Action<string>? errorSink = statementContext ? rt.Host.Console.WriteErrorLine : null;
+                result = rt.Host.Processes.RunCaptured(program, arguments, sink, errorSink, GetProcessTimeout(rt));
             }
             catch (Exception e)
             {
-                throw new EasyShellException($"{line}: Failed to execute '{program}': {e.Message}");
+                throw FailedToStart(program, e, line);
             }
 
             CheckExitCode(rt, program, result.ExitCode, line);
@@ -555,6 +687,61 @@ namespace EasyShell
                 : new Value(ValueKind.String, result.BestText);
         }
 
+        /// <summary>A name shaped like a .NET member - dots, no path separator, no program extension - so "not a command" can say that it did not resolve as one either.</summary>
+        private static bool IsDottedName(string name)
+            => name.Contains('.') && name.IndexOfAny(['/', '\\']) < 0
+            && !name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && !name.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) && !name.EndsWith(".bat", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>Why a program did not run, as a script error: "not a command" for a name nothing answers to (exit code 127, as in every shell), the timeout or the operating system's reason otherwise.</summary>
+        internal static EasyShellException FailedToStart(string program, Exception e, int line) => e switch
+        {
+            ProgramNotFoundException when IsDottedName(program) => new EasyShellException($"{line}: '{program}' is not a command: no program on PATH has that name, and it does not resolve as a .NET member of any assembly loaded so far - LOADASSEMBLY the assembly that defines it first (the Full build), or check the spelling.", 127),
+            ProgramNotFoundException => new EasyShellException($"{line}: {e.Message}", 127),
+            TimeoutException => new EasyShellException($"{line}: Failed to execute '{program}': {e.Message}", 124),
+            _ => new EasyShellException($"{line}: Failed to execute '{program}': {e.Message}", 126),
+        };
+
+        /// <summary>
+        /// Run one of the host's utilities as a program would run: its output streams to the console in statement context and is the value in expression context, its input is the pipe (or nothing), and its exit code is recorded and checked exactly like a program's.
+        /// </summary>
+        internal static Value RunUtility(Runtime rt, string name, Utilities.ShellUtility utility, List<string> arguments, string? input, int line, bool statementContext)
+        {
+            Utilities.UtilityContext context = new(rt.Host, name, arguments, input, streamToConsole: statementContext);
+            int exitCode;
+            try
+            {
+                exitCode = utility(context);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or FormatException or EasyShellException or InvalidOperationException)
+            {
+                context.Error(e.Message);
+                exitCode = 1;
+            }
+
+            CheckExitCode(rt, name, exitCode, line);
+            if (statementContext)
+                return Value.Null;
+            string text = context.Output.TrimEnd('\n', '\r');
+            return new Value(ValueKind.String, text);
+        }
+
+        /// <summary>The text a utility produces when it feeds a pipe or a file - its whole output, newlines kept - and its exit code, for the pipeline to check once its output has gone where it was sent.</summary>
+        internal static (string Output, int ExitCode) RunUtilityCaptured(Runtime rt, string name, Utilities.ShellUtility utility, List<string> arguments, string? input, int line)
+        {
+            Utilities.UtilityContext context = new(rt.Host, name, arguments, input, streamToConsole: false);
+            int exitCode;
+            try
+            {
+                exitCode = utility(context);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or FormatException or EasyShellException or InvalidOperationException)
+            {
+                context.Error(e.Message);
+                exitCode = 1;
+            }
+            return (context.Output, exitCode);
+        }
+
         /// <summary>Record the exit code so scripts can inspect it, then abort unless told not to.</summary>
         internal static void CheckExitCode(Runtime rt, string program, int exitCode, int line)
         {
@@ -563,25 +750,187 @@ namespace EasyShell
             if (exitCode != 0 && !IsContinueOnError(rt))
                 throw new EasyShellException(
                     $"{line}: '{program}' exited with code {exitCode}. " +
-                    $"Set ${ContinueOnErrorVariable} to TRUE to ignore non-zero exit codes.");
+                    $"Set ${ContinueOnErrorVariable} to TRUE to ignore non-zero exit codes.",
+                    exitCode);
+        }
+        #endregion
+
+        #region Command chains
+        /// <summary>Splits a command line at its unquoted `&&` and `||` (never the head word, so `(|| $a $b)` stays concatenation).</summary>
+        private static bool TrySplitChain(List<Arg> args, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out List<(string? Operator, List<Arg> Command)>? chain)
+        {
+            chain = null;
+            for (int i = 1; i < args.Count; i++)
+            {
+                if (args[i] is not AtomArg { WasQuoted: false, Text: "&&" or "||" })
+                    continue;
+
+                chain = [];
+                string? pending = null;
+                List<Arg> current = [];
+                for (int j = 0; j < args.Count; j++)
+                {
+                    if (j > 0 && args[j] is AtomArg { WasQuoted: false, Text: "&&" or "||" } op && current.Count > 0)
+                    {
+                        chain.Add((pending, current));
+                        pending = op.Text;
+                        current = [];
+                        continue;
+                    }
+                    current.Add(args[j]);
+                }
+                if (current.Count == 0)
+                    throw new EasyShellException($"{args[0].Line}: '{pending}' with no command after it.");
+                chain.Add((pending, current));
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// `a && b || c`, left to right as in every POSIX shell: `&&` runs its right side only when everything so far succeeded, `||` only when it failed. A command fails when it raises a script error - a non-zero exit code, a missing file - or answers FALSE, so `exists build && print "built"` reads as it should. A failure handled by `||` does not end the script, and its message is still shown unless the failed program already spoke for itself.
+        /// </summary>
+        private static Value ExecuteChain(Runtime rt, List<(string? Operator, List<Arg> Command)> chain, int line, bool statementContext)
+        {
+            bool succeeded = true;
+            Value last = Value.Null;
+            EasyShellException? lastFailure = null;
+            for (int i = 0; i < chain.Count; i++)
+            {
+                (string? op, List<Arg> command) = chain[i];
+                if (op == "&&" && !succeeded) continue;
+                if (op == "||" && succeeded) continue;
+
+                bool handled = chain.Skip(i + 1).Any(c => c.Operator == "||");
+                try
+                {
+                    // A program that failed with $EasyContinueOnError set raises nothing, so its exit code - if this command recorded one - is asked directly. The code itself is left alone, so `|| echo $?` sees the failure it is handling.
+                    int writes = rt.ExitCodeWrites;
+                    last = ExecuteCommand(rt, command, line, statementContext);
+                    succeeded = !(last.Kind == ValueKind.Bool && !last.AsBool())
+                        && !(rt.ExitCodeWrites != writes && rt.TryGetVar(LastExitCodeVariable, out Variable? code) && code.Value.AsInt() != 0);
+                    lastFailure = null;
+                }
+                catch (EasyShellException e) when (handled)
+                {
+                    succeeded = false;
+                    lastFailure = e;
+                    last = Value.Null;
+                    // A program that failed has usually said why on its own stderr; a built-in that failed has not.
+                    if (!e.Message.Contains("' exited with code ", StringComparison.Ordinal))
+                        rt.Host.Console.WriteErrorLine($"(Error) {e.Message}");
+                }
+            }
+            // `a && b` where a failed and nothing handled it: the chain failed, and says so the way the command would have.
+            if (!succeeded && lastFailure is not null)
+                throw lastFailure;
+            // A FALSE that nothing handled is a value like any other, not an error: `exists x && print y` simply prints nothing.
+            return statementContext && last.Kind == ValueKind.Bool ? Value.Null : last;
         }
         #endregion
 
         #region Host built-ins
         private static readonly HashSet<string> HostBuiltins = new(StringComparer.OrdinalIgnoreCase)
         {
-            "cd", "cwd", "resolve", "exists", "setenv", "getenv", "hasarg", "arg", "argvalue",
+            "cd", "cwd", "resolve", "exists", "setenv", "getenv", "export", "hasarg", "arg", "argvalue",
             "mkdir", "remove", "rm", "removeall", "cp", "mv", "print", "rpl", "regrpl",
             "prompt", "choose", "joinpath", "getdate",
         };
 
+        /// <summary>The built-ins whose arguments are a list of files - so an unquoted wildcard expands for them as it does for a program, and `-r`, `-f` and `-p` are options rather than names.</summary>
+        private static readonly HashSet<string> FileListBuiltins = new(StringComparer.OrdinalIgnoreCase) { "mkdir", "remove", "rm", "cp", "mv" };
+
         private static bool IsHostBuiltin(string cmdName) => HostBuiltins.Contains(cmdName);
+
+        /// <summary>Whether the language itself answers to this name - a built-in, a keyword, an operator, a declaration or an alias the host can run - so that nothing on PATH is consulted for it, in a pipeline as anywhere else.</summary>
+        internal static bool IsLanguageCommand(Runtime rt, string name)
+            => HostBuiltins.Contains(name) || DeclarationCmds.Contains(name) || OperatorCmds.Contains(name) || ComparisonCmds.Contains(name)
+            || ConcatCmds.Contains(name) || KeywordCmds.Contains(name)
+            || (Aliases.TryGetValue(name, out string? target) && ShellCallBinder.CanResolveQualified(rt.Host.Library, target));
 
         /// <summary>
         /// The commands that touch the machine, routed through <see cref="Runtime.Host"/>. These
         /// were reflection aliases onto System.IO/System.Console statics; as built-ins they behave
         /// identically on the default host and follow the host into any virtual world.
         /// </summary>
+        private static Value ExecuteHostBuiltin(Runtime rt, string cmdName, List<Arg> rawArgs, int line)
+        {
+            try
+            {
+                if (FileListBuiltins.Contains(cmdName))
+                    return ExecuteFileListBuiltin(rt, cmdName.ToLowerInvariant(), ProgramArguments(rt, rawArgs), line);
+                return ExecuteHostBuiltin(rt, cmdName, EvalArgs(rt, rawArgs), line);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or FormatException)
+            {
+                // The machine said no - a locked file, a folder that is not empty, a path that is not a path. That is a script error with a line, not a crash with a stack trace.
+                throw new EasyShellException($"{line}: {cmdName}: {e.Message}");
+            }
+        }
+
+        /// <summary>
+        /// mkdir, rm (remove), cp and mv, which take what their Unix namesakes take: several paths, wildcards, and the options people type without thinking - `mkdir -p` (always true here: parents are always made), `rm -r`/`-f`/`-rf` (folders always go recursively; -f is accepted), `cp -r` (folders always copy recursively) and `mv`/`cp` into an existing folder. A missing source for cp or mv is an error, where it used to be a silent FALSE that let a script carry on as if the copy had happened; rm of something already gone is not, since the result is what was asked for. Each answers TRUE when it did something.
+        /// </summary>
+        private static Value ExecuteFileListBuiltin(Runtime rt, string cmdName, List<string> words, int line)
+        {
+            Hosting.ShellHost host = rt.Host;
+            List<string> paths = [];
+            bool endOfOptions = false;
+            foreach (string word in words)
+            {
+                if (!endOfOptions && word == "--") { endOfOptions = true; continue; }
+                if (!endOfOptions && word.Length > 1 && word[0] == '-' && !host.FileSystem.FileExists(word) && !host.FileSystem.DirectoryExists(word))
+                {
+                    string allowed = cmdName switch { "mkdir" => "pv", "rm" or "remove" => "rfRdiv", _ => "rfRaivnpT" };
+                    string options = word.TrimStart('-');
+                    if (word.StartsWith("--", StringComparison.Ordinal))
+                        options = options switch { "recursive" => "r", "force" => "f", "parents" => "p", "verbose" => "v", _ => "?" };
+                    if (options.Any(o => !allowed.Contains(o)))
+                        throw new EasyShellException($"{line}: {cmdName}: unknown option '{word}'.");
+                    continue;
+                }
+                paths.Add(word);
+            }
+
+            string Describe(string what) => $"{line}: {cmdName.ToUpperInvariant()} expects {what}.";
+            switch (cmdName)
+            {
+                case "mkdir":
+                    if (paths.Count == 0) throw new EasyShellException(Describe("a directory path"));
+                    foreach (string path in paths)
+                        host.FileSystem.CreateDirectory(host.FileSystem.GetFullPath(ExpandHome(rt, host.Environment.ExpandVariables(path))));
+                    return Value.Null;
+
+                case "rm" or "remove":
+                    {
+                        if (paths.Count == 0) throw new EasyShellException(Describe("a path"));
+                        bool any = false;
+                        foreach (string path in paths)
+                            any |= Hosting.ShellBuiltins.Remove(host, ExpandHome(rt, path));
+                        return new Value(ValueKind.Bool, any);
+                    }
+
+                default:   // cp, mv
+                    {
+                        if (paths.Count < 2) throw new EasyShellException(Describe("a source and a target"));
+                        string target = ExpandHome(rt, paths[^1]);
+                        List<string> sources = [.. paths.Take(paths.Count - 1).Select(p => ExpandHome(rt, p))];
+                        bool intoFolder = Hosting.ShellBuiltins.IsDirectory(host, target);
+                        if (sources.Count > 1 && !intoFolder)
+                            throw new EasyShellException($"{line}: {cmdName}: the target of several sources has to be an existing folder: '{target}'.");
+                        foreach (string source in sources)
+                        {
+                            if (!Hosting.ShellBuiltins.Exists(host, source))
+                                throw new EasyShellException($"{line}: {cmdName}: '{source}' does not exist.");
+                            string destination = intoFolder ? Hosting.ShellBuiltins.Into(host, source, target) : target;
+                            if (cmdName == "cp") Hosting.ShellBuiltins.Copy(host, source, destination);
+                            else Hosting.ShellBuiltins.Move(host, source, destination);
+                        }
+                        return new Value(ValueKind.Bool, true);
+                    }
+            }
+        }
+
         private static Value ExecuteHostBuiltin(Runtime rt, string cmdName, List<Value> args, int line)
         {
             Hosting.ShellHost host = rt.Host;
@@ -597,8 +946,9 @@ namespace EasyShell
             {
                 case "cd":
                 {
-                    string target = host.Environment.ExpandVariables(Arg(0, "a directory path"));
-                    string resolved = host.FileSystem.GetFullPath(target);
+                    // `cd` alone goes home, as everywhere else.
+                    string target = args.Count == 0 ? ExpandHome(rt, "~") : ExpandHome(rt, host.Environment.ExpandVariables(Arg(0, "a directory path")));
+                    string resolved = host.FileSystem.GetFullPath(host.FileSystem.NormalizeSeparators(target));
                     if (!host.FileSystem.DirectoryExists(resolved))
                         throw new EasyShellException($"{line}: Directory not found: {resolved}");
                     host.Environment.CurrentDirectory = resolved;
@@ -608,12 +958,26 @@ namespace EasyShell
                     return new Value(ValueKind.String, host.Environment.CurrentDirectory);
                 case "resolve":
                     return new Value(ValueKind.String, host.FileSystem.GetFullPath(
-                        host.Environment.ExpandVariables(Arg(0, "a path"))));
+                        ExpandHome(rt, host.Environment.ExpandVariables(Arg(0, "a path")))));
                 case "exists":
-                    return new Value(ValueKind.Bool, Hosting.ShellBuiltins.Exists(host, Arg(0, "a path")));
+                    return new Value(ValueKind.Bool, Hosting.ShellBuiltins.Exists(host, ExpandHome(rt, Arg(0, "a path"))));
                 case "setenv":
                     host.Environment.SetVariable(Arg(0, "a name and a value"), Arg(1, "a value"));
                     return Value.Null;
+                case "export":
+                {
+                    // `export NAME=value`, as a script from another shell writes it: setenv under the name people already know.
+                    Arg(0, "NAME=value");
+                    foreach (Value assignment in args)
+                    {
+                        string text = assignment.AsString();
+                        int eq = text.IndexOf('=');
+                        if (eq <= 0)
+                            throw new EasyShellException($"{line}: EXPORT expects NAME=value, not '{text}'.");
+                        host.Environment.SetVariable(text[..eq], text[(eq + 1)..]);
+                    }
+                    return Value.Null;
+                }
                 case "getenv":
                 {
                     string? value = host.Environment.GetVariable(Arg(0, "a name"));
@@ -660,30 +1024,22 @@ namespace EasyShell
                     List<string> options = [.. args.Skip(1).Select(v => v.AsString())];
                     return new Value(ValueKind.String, Hosting.ShellBuiltins.Choose(host, message, options));
                 }
-                case "mkdir":
-                    host.FileSystem.CreateDirectory(host.FileSystem.GetFullPath(
-                        host.Environment.ExpandVariables(Arg(0, "a directory path"))));
-                    return Value.Null;
-                case "remove" or "rm":
-                    return new Value(ValueKind.Bool, Hosting.ShellBuiltins.Remove(host, Arg(0, "a path")));
                 case "removeall":
                 {
                     bool recursive = args.Count < 3 || args[2].AsBool();
                     int removed = Hosting.ShellBuiltins.RemoveAll(host, Arg(0, "a folder and a pattern"), Arg(1, "a pattern"), recursive);
                     return new Value(ValueKind.Int, removed);
                 }
-                case "cp":
-                    return new Value(ValueKind.Bool, Hosting.ShellBuiltins.Copy(host, Arg(0, "a source and a target"), Arg(1, "a target")));
-                case "mv":
-                    return new Value(ValueKind.Bool, Hosting.ShellBuiltins.Move(host, Arg(0, "a source and a target"), Arg(1, "a target")));
                 case "print":
                 {
-                    // Mirrors Console.WriteLine overload behavior: one argument prints verbatim,
-                    // several treat the first as a format string.
+                    // One argument prints verbatim. Several are a format string and its values when the first has a {0}-style placeholder in it, as Console.WriteLine has it - and otherwise the words joined by spaces, as echo has it. `print hello world` used to print "hello" alone, the rest taken as values for a format string that had no place to put them.
                     if (args.Count == 0) { host.Console.WriteLine(string.Empty); return Value.Null; }
+                    string first = args[0].AsString();
                     string text = args.Count == 1
-                        ? args[0].AsString()
-                        : string.Format(args[0].AsString(), args.Skip(1).Select(v => (object)v.AsString()).ToArray());
+                        ? first
+                        : HasFormatPlaceholder(first)
+                            ? string.Format(CultureInfo.InvariantCulture, first, args.Skip(1).Select(v => (object)v.AsString()).ToArray())
+                            : string.Join(" ", args.Select(v => v.AsString()));
                     host.Console.WriteLine(text);
                     return Value.Null;
                 }
@@ -702,6 +1058,9 @@ namespace EasyShell
                     throw new EasyShellException($"{line}: Unknown built-in '{cmdName}'.");
             }
         }
+
+        private static bool HasFormatPlaceholder(string text)
+            => System.Text.RegularExpressions.Regex.IsMatch(text, @"(?<!\{)\{\d+(,-?\d+)?(:[^}]*)?\}");
         #endregion
 
         #region Routines
@@ -780,12 +1139,13 @@ namespace EasyShell
         public static void SetLastExitCode(Runtime rt, int code)
         {
             Value v = new(ValueKind.Int, code);
+            rt.ExitCodeWrites++;
             if (rt.TryGetVar(LastExitCodeVariable, out _))
                 rt.Assign(LastExitCodeVariable, v);
             else
                 rt.Declare("INT", LastExitCodeVariable, v);
         }
-        private static bool IsContinueOnError(Runtime rt)
+        internal static bool IsContinueOnError(Runtime rt)
             => rt.TryGetVar(ContinueOnErrorVariable, out Variable? v) && v.Value.AsBool();
         /// <summary>Whether this runtime is attached to a person at a terminal. See <see cref="InteractiveVariable"/>.</summary>
         public static bool IsInteractive(Runtime rt)

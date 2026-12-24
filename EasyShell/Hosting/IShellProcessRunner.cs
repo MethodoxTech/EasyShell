@@ -24,6 +24,10 @@ namespace EasyShell.Hosting
         /// <summary>Run captured through pipes; stdout lines stream to <paramref name="onLine"/> when given.</summary>
         ProcessInvoker.ProcessResult RunCaptured(string program, List<string> arguments, Action<string>? onLine, TimeSpan? timeout);
 
+        /// <summary>Run captured with the streams kept apart: stdout lines to <paramref name="onOutput"/>, stderr lines to <paramref name="onError"/>. A runner that cannot tell them apart need not implement it - the default sends both to <paramref name="onOutput"/>, as <see cref="RunCaptured(string, List{string}, Action{string}?, TimeSpan?)"/> always has.</summary>
+        ProcessInvoker.ProcessResult RunCaptured(string program, List<string> arguments, Action<string>? onOutput, Action<string>? onError, TimeSpan? timeout)
+            => RunCaptured(program, arguments, onOutput, timeout);
+
         /// <summary>
         /// Run captured with standard input supplied as text - one stage of a pipeline. Separate
         /// from <see cref="RunCaptured"/> because feeding stdin is the whole difference between

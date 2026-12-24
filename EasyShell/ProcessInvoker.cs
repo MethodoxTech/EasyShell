@@ -35,6 +35,9 @@ namespace EasyShell
         public readonly record struct ProcessOutput(ProcessStream Stream, string Line);
         public readonly record struct ProcessResult(int ExitCode, string StdOut, string StdErr)
         {
+            /// <summary>Both streams in the order their lines arrived, for `2>&1`; null from a runner that does not keep it, when stdout followed by stderr is the best that can be done.</summary>
+            public string? Interleaved { get; init; }
+
             /// <summary>
             /// Shell-ish: prefer stdout, but surface stderr when stdout produced nothing.
             /// </summary>
@@ -78,6 +81,9 @@ namespace EasyShell
         /// <param name="onLine">Optional streaming hook. Callers can ignore it, or pass Console.WriteLine / logger / UI appender.</param>
         /// <param name="timeout">Optional wall-clock limit. When it elapses the whole process tree is killed and a TimeoutException is raised.</param>
         public static ProcessResult RunStreaming(string exe, List<string> args, Action<string>? onLine, TimeSpan? timeout = null)
+            => RunStreaming(exe, args, onLine, onLine, timeout);
+        /// <summary>The same, with the two streams kept apart: <paramref name="onOutput"/> gets stdout lines and <paramref name="onError"/> stderr lines, so a shell can show a program's errors on its own stderr rather than mixed into what it prints.</summary>
+        public static ProcessResult RunStreaming(string exe, List<string> args, Action<string>? onOutput, Action<string>? onError, TimeSpan? timeout)
         {
             ProcessStartInfo psi = new()
             {
@@ -89,12 +95,13 @@ namespace EasyShell
                 // an interactive fallback - blocks forever instead of seeing EOF and moving on.
                 // When the child is SUPPOSED to read the console, use RunForeground instead.
                 RedirectStandardInput = true,
-                CreateNoWindow = true
+                CreateNoWindow = CreateNoWindow
             };
             SetProgram(psi, exe, args);
 
             StringBuilder stdout = new();
             StringBuilder stderr = new();
+            StringBuilder both = new();
 
             // Completed when the respective pipe reports EOF (a null Data payload).
             TaskCompletionSource outDone = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -102,28 +109,30 @@ namespace EasyShell
 
             using Process p = new() { StartInfo = psi, EnableRaisingEvents = true };
 
-            // Ensure event handlers are attached before Start.
-            p.OutputDataReceived += (_, e) =>
+            // Line handlers, fed by PumpLines once the process has started; null is end-of-stream.
+            Action<string?> onStdout = data =>
             {
-                if (e.Data is null)
+                if (data is null)
                 {
                     outDone.TrySetResult();
                     return;
                 }
                 lock (stdout)
-                    stdout.AppendLine(e.Data);
-                onLine?.Invoke(e.Data);
+                    stdout.AppendLine(data);
+                lock (both) both.AppendLine(data);
+                onOutput?.Invoke(data);
             };
-            p.ErrorDataReceived += (_, e) =>
+            Action<string?> onStderr = data =>
             {
-                if (e.Data is null)
+                if (data is null)
                 {
                     errDone.TrySetResult();
                     return;
                 }
                 lock (stderr)
-                    stderr.AppendLine(e.Data);
-                onLine?.Invoke(e.Data); // optionally prefix with "ERR: " if you want
+                    stderr.AppendLine(data);
+                lock (both) both.AppendLine(data);
+                onError?.Invoke(data);
             };
 
             if (!p.Start())
@@ -132,8 +141,8 @@ namespace EasyShell
             // Hand the child an already-closed stdin so it reads EOF rather than blocking.
             try { p.StandardInput.Close(); } catch { /* best-effort */ }
 
-            p.BeginOutputReadLine();
-            p.BeginErrorReadLine();
+            Task stdoutPump = PumpLines(p.StandardOutput.BaseStream, onStdout);
+            Task stderrPump = PumpLines(p.StandardError.BaseStream, onStderr);
 
             // Wait for the PROCESS ONLY; draining the pipes is bounded separately below.
             if (!WaitForProcessExit(p, timeout))
@@ -151,7 +160,8 @@ namespace EasyShell
 
             lock (stdout)
                 lock (stderr)
-                    return new ProcessResult(p.ExitCode, stdout.ToString(), stderr.ToString());
+                    lock (both)
+                        return new ProcessResult(p.ExitCode, stdout.ToString(), stderr.ToString()) { Interleaved = both.ToString() };
         }
         /// <summary>
         /// Run a program with its standard input supplied as text - one stage of a pipeline.
@@ -170,26 +180,29 @@ namespace EasyShell
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 RedirectStandardInput = true,
-                CreateNoWindow = true
+                CreateNoWindow = CreateNoWindow
             };
             SetProgram(psi, exe, args);
 
             StringBuilder stdout = new();
             StringBuilder stderr = new();
+            StringBuilder both = new();
             TaskCompletionSource outDone = new(TaskCreationOptions.RunContinuationsAsynchronously);
             TaskCompletionSource errDone = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
             using Process p = new() { StartInfo = psi, EnableRaisingEvents = true };
 
-            p.OutputDataReceived += (_, e) =>
+            Action<string?> onStdout = data =>
             {
-                if (e.Data is null) { outDone.TrySetResult(); return; }
-                lock (stdout) stdout.AppendLine(e.Data);
+                if (data is null) { outDone.TrySetResult(); return; }
+                lock (stdout) stdout.AppendLine(data);
+                lock (both) both.AppendLine(data);
             };
-            p.ErrorDataReceived += (_, e) =>
+            Action<string?> onStderr = data =>
             {
-                if (e.Data is null) { errDone.TrySetResult(); return; }
-                lock (stderr) stderr.AppendLine(e.Data);
+                if (data is null) { errDone.TrySetResult(); return; }
+                lock (stderr) stderr.AppendLine(data);
+                lock (both) both.AppendLine(data);
             };
 
             if (!p.Start())
@@ -209,8 +222,8 @@ namespace EasyShell
                 }
             });
 
-            p.BeginOutputReadLine();
-            p.BeginErrorReadLine();
+            Task stdoutPump = PumpLines(p.StandardOutput.BaseStream, onStdout);
+            Task stderrPump = PumpLines(p.StandardError.BaseStream, onStderr);
 
             if (!WaitForProcessExit(p, timeout))
             {
@@ -226,7 +239,8 @@ namespace EasyShell
 
             lock (stdout)
                 lock (stderr)
-                    return new ProcessResult(p.ExitCode, stdout.ToString(), stderr.ToString());
+                    lock (both)
+                        return new ProcessResult(p.ExitCode, stdout.ToString(), stderr.ToString()) { Interleaved = both.ToString() };
         }
 
         /// <summary>
@@ -370,6 +384,73 @@ namespace EasyShell
 
         #region Routines
         /// <summary>
+        /// Reads a program's output stream line by line, handing each line to <paramref name="onLine"/> and null at the end. Lines are split on the raw bytes and each is decoded on its own: as UTF-8 when it is valid UTF-8, which is what git, node, Python in UTF-8 mode, Rust and Go programs - and .NET programs under a UTF-8 console - write, and otherwise in the console's legacy code page, which is what an older Windows tool writes. Decoding everything one way or the other got one of those groups wrong: `git log` with an accented author came out as "GrÃ¼ÃŸe" under the code page, and a tool writing the code page came out as replacement characters under UTF-8. A line of plain ASCII is the same either way.
+        /// </summary>
+        private static Task PumpLines(Stream stream, Action<string?> onLine) => Task.Run(() =>
+        {
+            byte[] buffer = new byte[16 * 1024];
+            MemoryStream line = new();
+            try
+            {
+                int read;
+                while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    int start = 0;
+                    for (int i = 0; i < read; i++)
+                    {
+                        if (buffer[i] != (byte)'\n') continue;
+                        line.Write(buffer, start, i - start);
+                        onLine(DecodeLine(line));
+                        line.SetLength(0);
+                        start = i + 1;
+                    }
+                    line.Write(buffer, start, read - start);
+                }
+            }
+            catch (IOException) { /* the pipe broke: what arrived is what there is */ }
+            catch (ObjectDisposedException) { }
+            if (line.Length > 0)
+                onLine(DecodeLine(line));
+            onLine(null);
+        });
+
+        /// <summary>
+        /// Whether a captured child gets a console of its own. On Windows a child started with CreateNoWindow gets a NEW, hidden console on the system's OEM code page, rather than this process's - so `cmd /c echo 中` printed `?` even after `easy` had set its console to UTF-8, because cmd wrote for a console nobody had touched. A child of a process that has a console therefore shares it, as it would under any other shell; only a process without one (a GUI host) asks for a hidden console, so that no window appears.
+        /// </summary>
+        private static bool CreateNoWindow => !OperatingSystem.IsWindows() || GetConsoleOutputCP() == 0;
+
+        private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+        private static string DecodeLine(MemoryStream line)
+        {
+            ReadOnlySpan<byte> bytes = line.GetBuffer().AsSpan(0, (int)line.Length);
+            if (bytes.Length > 0 && bytes[^1] == (byte)'\r') bytes = bytes[..^1];
+            try { return StrictUtf8.GetString(bytes); }
+            catch (DecoderFallbackException) { return LegacyEncoding.Value.GetString(bytes); }
+        }
+
+        /// <summary>The code page a program that does not write UTF-8 writes in: the console's, or the system's OEM page when the console is already UTF-8 (as `easy` sets it). Latin-1 where neither can be had, which at least keeps every byte.</summary>
+        private static readonly Lazy<Encoding> LegacyEncoding = new(() =>
+        {
+            if (!OperatingSystem.IsWindows())
+                return Encoding.Latin1;
+            try
+            {
+                Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+                uint codePage = GetConsoleOutputCP();
+                if (codePage is 0 or 65001) codePage = GetOEMCP();
+                return Encoding.GetEncoding((int)codePage);
+            }
+            catch (Exception e) when (e is ArgumentException or NotSupportedException or EntryPointNotFoundException or DllNotFoundException)
+            {
+                return Encoding.Latin1;
+            }
+        });
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")] private static extern uint GetConsoleOutputCP();
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")] private static extern uint GetOEMCP();
+
+        /// <summary>
         /// Decides what is actually launched, which is not always what was typed.
         ///
         /// <para>The name goes through <see cref="ProgramResolver"/> first and the resolved path is
@@ -384,7 +465,11 @@ namespace EasyShell
         /// </summary>
         private static void SetProgram(ProcessStartInfo psi, string exe, IEnumerable<string> args)
         {
-            string target = ProgramResolver.Resolve(exe) ?? exe;
+            string? resolved = ProgramResolver.Resolve(exe);
+            // Nothing by that name anywhere: say so before the operating system says "cannot find the file specified" about a working directory. A file that exists but will not run (no execute bit) goes on, so its own error - permission denied - is the one reported.
+            if (resolved is null && !File.Exists(exe))
+                throw new Exceptions.ProgramNotFoundException(exe);
+            string target = resolved ?? exe;
 
             if (OperatingSystem.IsWindows() && IsBatchScript(target))
             {
@@ -431,15 +516,15 @@ namespace EasyShell
             return $"/s /c \"{command}\"";
         }
         /// <summary>
-        /// Quoting for cmd.exe: whitespace, and the characters it would otherwise read as
-        /// redirection or command chaining rather than as part of an argument.
+        /// Quoting for cmd.exe: whitespace, the characters it would otherwise read as
+        /// redirection or command chaining rather than as part of an argument, and the ones a batch file splits its %1, %2... at besides spaces - `=`, `,` and `;` - so `--format=%H` reaches a script as one argument rather than as `--format` and `%H`.
         /// </summary>
         private static string QuoteForCommandProcessor(string value)
             => value.Length != 0 && value.IndexOfAny(CommandProcessorSpecials) < 0
                 ? value
                 : '"' + value.Replace("\"", "\\\"") + '"';
         private static readonly char[] CommandProcessorSpecials =
-            [' ', '\t', '"', '&', '|', '^', '<', '>', '(', ')'];
+            [' ', '\t', '"', '&', '|', '^', '<', '>', '(', ')', '=', ',', ';'];
         /// <summary>
         /// Waits for the process to exit, and ONLY for that.
         ///

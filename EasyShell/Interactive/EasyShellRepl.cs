@@ -197,6 +197,8 @@ namespace EasyShell.Interactive
 
             if (head.Equals("IF", StringComparison.OrdinalIgnoreCase) ||
                 head.Equals("WHILE", StringComparison.OrdinalIgnoreCase) ||
+                head.Equals("FOREACH", StringComparison.OrdinalIgnoreCase) ||
+                head.Equals("TRY", StringComparison.OrdinalIgnoreCase) ||
                 head.Equals("FUNC", StringComparison.OrdinalIgnoreCase))
             {
                 openBlocks++;

@@ -16,14 +16,18 @@ namespace EasyShell
 
             Usage:
               easy <script.easy> [args...]
+              easy -c "<commands>" [args...]   # one command line; ';' separates statements
               easy --help
               easy --version
               easy --build      # Full or Native, and the .NET library scripts call through
               easy --repl
 
+            Exit code: EXIT's code, else the failed program's own, 127 for a name that is not
+            a command, 124 for a timeout, 1 for any other script error.
+
             REPL:
               - Type commands line by line.
-              - Multi-line blocks (IF/WHILE/FUNC) are entered until END.
+              - Multi-line blocks (IF/WHILE/FOREACH/TRY/FUNC) are entered until END.
               - Arrows move the cursor; Up/Down walk the history.
               - Tab completes built-in commands, $variables, programs on PATH, and files and
                 folders around the working directory. A folder keeps its trailing separator so
@@ -32,9 +36,35 @@ namespace EasyShell
                   :help  :vars  :funcs  :exit   # Exits the REPL
 
             Language:
-              - Lines are commands, external executables, or fully-qualified C# member invocations.
+              - Lines are commands, utilities, external executables, or fully-qualified C# member
+                invocations. ';' separates statements on one line.
               - Comments start with '#'.
               - Variables are global and case-insensitive.
+
+            Shell:
+              a | b               pipe; a pipeline fails if any stage fails
+              > >> <              redirect stdout to a file, append, read stdin from a file
+              2> 2>> 2>&1 &> >&2  stderr to a file, stderr into stdout, both, stdout to stderr
+              /dev/null  NUL      the bin, on every platform
+              a && b   a || b     b only if a succeeded / failed
+              'text'              literal, no escapes; "text" takes \" and \\
+              --opt="a b"         quoted and unquoted parts that touch make one word
+              $HOME/x  ${Name}.zip  $env:APPDATA  $PATH  $1  $?  ~/x
+                                  variables inside unquoted words, the environment, script
+                                  arguments, the last exit code, the home folder
+              $(cmd)              the same sub-command as (cmd)
+              $EasyNewline $EasyTab  a newline and a tab ("\n" is not an escape: Windows paths)
+              export NAME=value   setenv NAME value
+
+            Utilities (built in, the same on every machine; RUN <name> reaches a program instead):
+              echo pwd ls dir cat head tail grep find wc sort uniq diff touch tee basename dirname
+              which env sleep json csv unzip
+              e.g.  grep -rn TODO src --include "*.cs"     find . -name "*.log" -delete
+                    curl -s $Url | json .items[0].name     csv data.csv name | sort | uniq -c
+
+            Files:
+              mkdir -p a/b   rm -rf dir   cp -r src dst   mv a dst/   exists <path>
+              removeall <folder> <pattern> [recursive]   joinpath a b   resolve <path>
 
             Variable declarations (strongly typed):
               INTVAR    Name Value
@@ -70,6 +100,16 @@ namespace EasyShell
               END
 
               WHILE <condition>
+                ...
+              END
+
+              FOREACH $Item <value...>      # each line of each value; wildcards expand
+                ...
+              END
+
+              TRY
+                ...
+              CATCH [$Name]                 # the message; $EasyError when unnamed
                 ...
               END
 
@@ -133,14 +173,16 @@ namespace EasyShell
 
             External programs:
               A command that is not built-in is run as an external program. Its output is
-              streamed live when used as a statement, or captured as a string when used as
-              an expression: $text = (git rev-parse HEAD)
+              streamed live when used as a statement (stderr to stderr), or captured as a
+              string when used as an expression: $text = (git rev-parse HEAD). Its arguments
+              are passed as typed: 1.10 stays 1.10.
 
-              A non-zero exit code aborts the script by default.
+              A non-zero exit code aborts the script by default, with the program's own code.
 
               RUN <program> [args...]
-                Runs a program even when a built-in or alias has the same name, which is the
-                only way to reach the real `print`, `rm`, `cp`, `mv` or `zip` on PATH.
+                Runs a program even when a built-in, alias or utility has the same name, which
+                is the only way to reach the real `print`, `rm`, `cp`, `mv`, `zip`, `find` or
+                `sort` on PATH.
 
               At the REPL a statement-context program runs in the FOREGROUND, on this terminal,
               so `python`, `pwsh`, `vim` and anything else interactive work as they should.
@@ -150,6 +192,8 @@ namespace EasyShell
               easy Publish.easy --incremental
                 HASARG "--incremental"      TRUE when that flag was passed (case-insensitive)
                 ARG 0                       The argument at that position, or "" when absent
+                $1                          The same, counted from 1
+                ARGVALUE "--channel" Steam  The word after a flag, or the default
 
             Global variables:
               $EasyScriptRoot $IsWindows $IsLinux $IsMacOS
@@ -171,6 +215,8 @@ namespace EasyShell
         #region Entry
         public static int Main(string[] args)
         {
+            UseUtf8Console();
+
             // easy's own options are the ones before the script path; everything after it belongs to the script, so `easy BuildEasyShell.easy --build Native` hands --build to the script instead of answering it here.
             string[] options = [.. args.TakeWhile(a => a.StartsWith("--", StringComparison.Ordinal))];
 
@@ -208,6 +254,17 @@ namespace EasyShell
                 });
             }
 
+            // easy -c "<commands>" [args...]: one command line - or several, separated by ';' or newlines - run as a script from the working directory, which is how a program or an agent hands a shell one thing to do.
+            if (args[0] is "-c" or "--command")
+            {
+                if (args.Length < 2)
+                {
+                    Console.Error.WriteLine("easy -c expects the commands to run, e.g. easy -c \"ls; git status\"");
+                    return 2;
+                }
+                return RunScript(args[1], "<command>", Directory.GetCurrentDirectory(), [.. args.Skip(2)]);
+            }
+
             // Process shell script
             string scriptPath = args[0];
             if (!File.Exists(scriptPath))
@@ -215,21 +272,26 @@ namespace EasyShell
                 Console.Error.WriteLine($"Script not found: {scriptPath}");
                 return 2;
             }
+            string scriptRoot = Path.GetDirectoryName(Path.GetFullPath(scriptPath)) ?? "";
+            // Everything after the script path belongs to the script, not to easy itself
+            return RunScript(File.ReadAllText(scriptPath), scriptPath, scriptRoot, [.. args.Skip(1)]);
+        }
+
+        /// <summary>
+        /// Runs a script and turns how it ended into an exit code: EXIT's own code, a failed program's code when that is what stopped it (so a caller can tell `git`'s 128 from `grep`'s 1), 127 for a command that does not exist, 1 for any other script error, 3 for a fault in easy itself.
+        /// </summary>
+        private static int RunScript(string text, string origin, string scriptRoot, string[] scriptArguments)
+        {
             try
             {
-                string scriptRoot = Path.GetDirectoryName(Path.GetFullPath(scriptPath)) ?? "";
-                // Everything after the script path belongs to the script, not to easy itself
-                Runtime rt = GetPresetRuntime(scriptRoot, [.. args.Skip(1)]);
+                Runtime rt = GetPresetRuntime(scriptRoot, scriptArguments);
                 EasyShellEngine engine = new(rt);
-
-                string text = File.ReadAllText(scriptPath);
-                int code = engine.Run(text, scriptPath);
-                return code;
+                return engine.Run(text, origin);
             }
             catch (EasyShellException ex)
             {
                 Console.Error.WriteLine($"(Error) {ex.Message}");
-                return 1;
+                return ex.ExitCode == 0 ? 1 : ex.ExitCode;
             }
             catch (Exception ex)
             {
@@ -237,6 +299,39 @@ namespace EasyShell
                 return 3;
             }
         }
+        #endregion
+
+        #region Console
+        /// <summary>
+        /// UTF-8 in and out on Windows, for the run of this process. A Windows console starts on an OEM code page (437, 850, 936...), so `print "héllo"` reached the screen as "h?llo" and every non-ASCII name a program printed through a pipe was mangled - and an agent reading easy's output through a pipe got the same mangled text. Setting the console to UTF-8 fixes both halves at once: what easy writes, and what the programs it starts write, since they share the console and a program decodes and encodes with its code page. The code pages are put back when easy exits, so the terminal it was started from is left as it was found.
+        /// </summary>
+        private static void UseUtf8Console()
+        {
+            if (!OperatingSystem.IsWindows())
+                return;
+            try
+            {
+                uint input = GetConsoleCP(), output = GetConsoleOutputCP();
+                System.Text.UTF8Encoding utf8 = new(encoderShouldEmitUTF8Identifier: false);
+                Console.OutputEncoding = utf8;
+                Console.InputEncoding = utf8;
+                if (input != 0 && output != 0)
+                    AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+                    {
+                        SetConsoleOutputCP(output);
+                        SetConsoleCP(input);
+                    };
+            }
+            catch (Exception e) when (e is IOException or PlatformNotSupportedException or ArgumentException)
+            {
+                // No console to set: output goes where it goes, as it always did.
+            }
+        }
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")] private static extern uint GetConsoleCP();
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")] private static extern uint GetConsoleOutputCP();
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")] private static extern bool SetConsoleCP(uint codePage);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")] private static extern bool SetConsoleOutputCP(uint codePage);
         #endregion
 
         #region Helpers

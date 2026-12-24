@@ -129,6 +129,9 @@ namespace EasyShell.Hosting
         public ProcessInvoker.ProcessResult RunCaptured(string program, List<string> arguments, Action<string>? onLine, TimeSpan? timeout) =>
             ProcessInvoker.RunStreaming(program, arguments, onLine, timeout);
 
+        public ProcessInvoker.ProcessResult RunCaptured(string program, List<string> arguments, Action<string>? onOutput, Action<string>? onError, TimeSpan? timeout) =>
+            ProcessInvoker.RunStreaming(program, arguments, onOutput, onError, timeout);
+
         public ProcessInvoker.ProcessResult RunPiped(string program, List<string> arguments, string? standardInput, TimeSpan? timeout) =>
             ProcessInvoker.RunPiped(program, arguments, standardInput, timeout);
     }

@@ -220,7 +220,7 @@ namespace EasyShell.Tests
         public void AProgramThatIsNotThereFailsLoudly()
         {
             Exception e = Assert.ThrowsAny<Exception>(() => ProcessInvoker.RunOnce("es-no-such-program-at-all", []));
-            Assert.True(e is System.ComponentModel.Win32Exception or InvalidOperationException, e.GetType().Name);
+            Assert.True(e is Exceptions.ProgramNotFoundException or System.ComponentModel.Win32Exception or InvalidOperationException, e.GetType().Name);
         }
         #endregion
 

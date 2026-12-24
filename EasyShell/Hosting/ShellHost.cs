@@ -44,6 +44,11 @@ namespace EasyShell.Hosting
         public TimeProvider Clock { get; init; } = TimeProvider.System;
 
         /// <summary>
+        /// The utilities that answer to their names ahead of the programs on PATH - `ls`, `cat`, `grep` and the rest, which are not programs at all on Windows. <see cref="Default"/> carries <see cref="global::EasyShell.Utilities.ShellUtilities.Standard"/>, which works on the real disk; any other host carries <see cref="global::EasyShell.Utilities.ShellUtilities.None"/> unless it asks, because a virtual machine has programs of its own and a sandbox must not be handed the disk by default.
+        /// </summary>
+        public global::EasyShell.Utilities.ShellUtilities Utilities { get; init; } = global::EasyShell.Utilities.ShellUtilities.None;
+
+        /// <summary>
         /// The same world with a different console - how a pipeline stage or a redirection
         /// captures what a built-in writes, without every built-in having to know it is being
         /// captured.
@@ -57,6 +62,7 @@ namespace EasyShell.Hosting
             CanInvokeQualified = CanInvokeQualified,
             Library = Library,
             Clock = Clock,
+            Utilities = Utilities,
         };
 
         /// <summary>The historical behavior: real console, real filesystem, real processes.</summary>
@@ -66,6 +72,7 @@ namespace EasyShell.Hosting
             FileSystem = new HostFileSystem(),
             Processes = new HostProcessRunner(),
             Environment = new HostEnvironment(),
+            Utilities = global::EasyShell.Utilities.ShellUtilities.Standard,
         };
     }
 }
